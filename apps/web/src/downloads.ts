@@ -25,6 +25,7 @@ import {
   variantFor,
   type DownloadQuality,
 } from "./download-logic";
+import { maybeShowInstallPrompt } from "./install-prompt";
 import { clearOfflineEntries, offlineEntries, recordOfflineEntry, removeOfflineEntry, type OfflineEntry, type OfflineSubtitle } from "./offline";
 import { listLocal, opfsSupported, removeAllFiles, removeFiles, requestPersistence, saveFiles, storageEstimate, type FileSpec } from "./opfs";
 
@@ -143,6 +144,8 @@ export async function startDownload(opts: {
   subtitleTrackIds: string[];
   meta: Omit<EntryMeta, "downloadId" | "mediaItemId" | "mediaFileId" | "quality">;
 }): Promise<{ downloadId: string } | { error: string }> {
+  // Never blocks — the prompt is advice, shown once alongside the first download.
+  maybeShowInstallPrompt();
   if (!persistAsked) {
     persistAsked = true;
     void requestPersistence();

@@ -23,6 +23,7 @@ import { useConnectivity } from "./useConnectivity";
 import { useProfileId } from "./profile";
 import { Icon } from "./ui/icons";
 import { hideSplashUnlessHeld } from "./splash";
+import { InstallPrompt } from "./ui/InstallPrompt";
 
 function Shell() {
   const { route } = useRouter();
@@ -97,6 +98,7 @@ function Chrome() {
         </div>
       )}
       <Shell />
+      <InstallPrompt />
     </>
   );
 }

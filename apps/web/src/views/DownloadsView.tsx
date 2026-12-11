@@ -20,6 +20,7 @@ import {
   type DownloadActivity,
 } from "../downloads";
 import { fmtBytes } from "../download-logic";
+import { installAdviceApplies, openInstallPrompt } from "../install-prompt";
 import { offlineEntries, type OfflineEntry } from "../offline";
 import { storageEstimate } from "../opfs";
 import { paths, useRouter } from "../router";
@@ -183,6 +184,8 @@ export function DownloadsView() {
     );
   }
 
+  const iosAdvice = installAdviceApplies();
+
   return (
     <div className="mx-auto min-h-screen max-w-[900px] px-6 pb-24 pt-28">
       <div className="mb-2 flex flex-wrap items-center justify-between gap-3">
@@ -204,6 +207,14 @@ export function DownloadsView() {
         <div className="font-mono text-kicker uppercase tracking-[0.1em] text-ink-3">
           <StorageLine refresh={storageTick} />
         </div>
+        {iosAdvice && (
+          <button
+            className="self-start text-small font-medium text-ink-3 underline decoration-line underline-offset-2 hover:text-wii-deep"
+            onClick={() => openInstallPrompt()}
+          >
+            Kept while you open hokago at least weekly
+          </button>
+        )}
       </div>
       {error && (
         <p className="mb-5 rounded-2xl bg-accent/10 px-4 py-2.5 text-small font-semibold text-accent">{error}</p>

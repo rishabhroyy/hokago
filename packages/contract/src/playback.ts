@@ -28,6 +28,8 @@ export const StartPlaybackBody = z.object({
   audioStreamIndex: z.number().optional(),
   /** The client already holds a downloaded copy of this file and plays that: record a LOCAL session, stream nothing. */
   local: z.boolean().optional(),
+  /** Start here (ms) instead of the stored resume point — a client switching between its download and the stream mid-play. */
+  startPositionMs: z.number().int().min(0).optional(),
 });
 export type StartPlaybackBody = z.infer<typeof StartPlaybackBody>;
 

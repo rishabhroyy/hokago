@@ -1057,7 +1057,9 @@ export async function registerPlaybackRoutes(app: ZodFastifyInstance): Promise<v
       },
     },
     async (req, reply) => {
-    const { profileId, mediaItemId, mediaFileId, deviceProfile, subtitleTrackId, audioStreamIndex, local } = req.body;
+    const { profileId, mediaItemId, mediaFileId, deviceProfile, subtitleTrackId, audioStreamIndex, local, startPositionMs } = req.body;
+    const resumeAt = async (durationMs: number) =>
+      startPositionMs != null ? Math.min(startPositionMs, durationMs) : resumePositionMs(profileId, mediaItemId, durationMs);
     if ((await db.profile.count({ where: { id: profileId, accountId: req.accountId } })) === 0) {
       return reply.code(404).send({ error: "profile not found" });
     }
@@ -1076,7 +1078,7 @@ export async function registerPlaybackRoutes(app: ZodFastifyInstance): Promise<v
       });
       if (!file || file.mediaItemId !== mediaItemId) return reply.code(404).send({ error: "media file not found" });
       const durationMs = file.durationMs ?? 0;
-      const resumeMs = await resumePositionMs(profileId, mediaItemId, durationMs);
+      const resumeMs = await resumeAt(durationMs);
       const session = await db.playbackSession.create({
         data: {
           profileId,
@@ -1110,7 +1112,7 @@ export async function registerPlaybackRoutes(app: ZodFastifyInstance): Promise<v
     // "reset" re-decides without any leftover ceiling.
     const decision = decidePlaybackMethod(candidate.input, deviceProfile);
     const profile = normalizeDeviceProfile(deviceProfile);
-    const resumeMs = await resumePositionMs(profileId, mediaItemId, candidate.durationMs);
+    const resumeMs = await resumeAt(candidate.durationMs);
 
     // The stream origin must equal the client's reported offset exactly, or
     // sub/clock sync drifts. REMUX fast-seeks and can only start at the

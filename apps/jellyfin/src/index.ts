@@ -11,6 +11,7 @@
 import Fastify, { type FastifyError } from "fastify";
 import { config } from "./config.js";
 import { HttpError, cacheSize } from "./upstream.js";
+import { redactUrl } from "./http.js";
 import { registerSystemRoutes } from "./routes-system.js";
 import { registerLibraryRoutes } from "./routes-library.js";
 import { registerPlaybackRoutes } from "./routes-playback.js";
@@ -36,7 +37,14 @@ if (config.port === null) {
 
 async function start(port: number): Promise<void> {
   const app = Fastify({
-    logger: true,
+    // Stream/image/subtitle URLs carry the never-expiring token as ?api_key=
+    // (Jellyfin convention); the default request serializer would write it
+    // to the container logs on every request.
+    logger: {
+      serializers: {
+        req: (req) => ({ method: req.method, url: redactUrl(req.url), remoteAddress: req.ip }),
+      },
+    },
     // Jellyfin clients vary URL casing (/Users vs /users, /Items vs /items).
     caseSensitive: false,
     ignoreTrailingSlash: true,

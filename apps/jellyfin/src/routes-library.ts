@@ -8,7 +8,7 @@ import { fetchCatalog, fetchDetail, fetchLibraries, fetchParents, withUser, clie
 import { artworkIdFromTag, toUuid } from "./ids.js";
 import { mapItemsQuery, parseKinds } from "./items-query.js";
 import { queryParam } from "./auth-header.js";
-import { HttpError, cached, ok, resolveUser, anyKnownToken, mapUpstreamStatus, type UserContext } from "./upstream.js";
+import { HttpError, cached, ok, resolveUser, mapUpstreamStatus, type UserContext } from "./upstream.js";
 import type { JfBaseItem, JfQueryResult } from "./types.js";
 
 function result<T>(items: T[], total: number, start: number): JfQueryResult<T> {
@@ -82,9 +82,8 @@ async function itemDetail(req: FastifyRequest) {
 /**
  * Image bytes, proxied from the API's public artwork route (our origin
  * either way). A request carrying our `tag` resolves with no lookup at all;
- * without one we need the item's artwork list, via the caller's token or —
- * since Jellyfin images are public and hokago artwork is too — any live
- * session the layer already holds.
+ * without one we need the item's artwork list via the caller's own token
+ * (no token → 404).
  */
 async function image(req: FastifyRequest, reply: FastifyReply) {
   const { itemId, type, index } = req.params as { itemId: string; type: string; index?: string };
@@ -92,7 +91,9 @@ async function image(req: FastifyRequest, reply: FastifyReply) {
   if (!artworkId) {
     const id = toUuid(itemId);
     if (!id) throw new HttpError(404, "bad id");
-    const token = clientAuth(req).token ?? anyKnownToken();
+    // Only the caller's own token: borrowing another user's session would let
+    // anonymous callers probe which item ids exist.
+    const token = clientAuth(req).token;
     if (!token) throw new HttpError(404, "no image");
     const ctx = await resolveUser(token);
     const item = await fetchDetail(ctx, id).catch(() => null);

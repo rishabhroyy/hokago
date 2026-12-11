@@ -45,9 +45,10 @@ const DIRECT_PLAY_PROFILE = {
 };
 
 async function primaryFileId(ctx: UserContext, itemId: string, mediaSourceId: string | null): Promise<string> {
-  if (mediaSourceId) return mediaSourceId;
   const item = await fetchDetail(ctx, itemId);
-  const src = item.sources[0];
+  // A MediaSourceId must be one of this item's files: streaming B's file
+  // under A's id would also mis-attribute the PlaybackSession.
+  const src = mediaSourceId ? item.sources.find((s) => s.mediaFileId === mediaSourceId) : item.sources[0];
   if (!src) throw new HttpError(404, "no playable file");
   return src.mediaFileId;
 }

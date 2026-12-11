@@ -79,3 +79,8 @@ export async function fetchParents(ctx: UserContext, items: CatalogItem[]): Prom
 export function realClientIp(req: FastifyRequest): string {
   return req.ip ?? "unknown";
 }
+
+/** Strips token-bearing query params (api_key/ApiKey, any case) from a URL for logging. */
+export function redactUrl(url: string): string {
+  return url.replace(/([?&](?:api_?key|token)=)[^&]*/gi, "$1[redacted]");
+}

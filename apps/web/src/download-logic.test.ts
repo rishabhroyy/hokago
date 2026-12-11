@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  savedBeatsStream,
   CHUNK_BYTES,
   QUOTA_HEADROOM_BYTES,
   deviceNameFromUA,
@@ -106,4 +107,14 @@ test("deviceNameFromUA / isIosSafari", () => {
   assert.equal(isIosSafari(iphoneChrome), false);
   assert.equal(isIosSafari(ipadDesktop, 5), true);
   assert.equal(isIosSafari(ipadDesktop, 0), false);
+});
+
+test("savedBeatsStream: play the download unless streaming would look better", () => {
+  assert.equal(savedBeatsStream("original", 2160, null), true);
+  assert.equal(savedBeatsStream("720p", 2160, null), false); // 4K source streams better
+  assert.equal(savedBeatsStream("1080p", 1080, null), true); // tie → download
+  assert.equal(savedBeatsStream("720p", 720, null), true);
+  assert.equal(savedBeatsStream("720p", 2160, 720), true); // viewer caps streams at 720p
+  assert.equal(savedBeatsStream("720p", 2160, 480), true);
+  assert.equal(savedBeatsStream("1080p", null, null), false); // unknown source: assume stream can do better
 });

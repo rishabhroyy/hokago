@@ -39,6 +39,7 @@ import { loadTrackPrefs, matchAudioPref, matchSubtitlePref, saveAudioPref, saveQ
 import { audioTrackLabel } from "./language-names";
 import { useJassubRenderer, type LocalSubtitleSource } from "./useJassubRenderer";
 import { entryForFile, queueWatchState, queuedWatch } from "./offline";
+import { savedBeatsStream } from "./download-logic";
 import { localFile } from "./opfs";
 import { isOnline } from "./useConnectivity";
 import { useParty, type PartyCommand } from "./useParty";
@@ -385,16 +386,23 @@ export function WatchPage({ mediaFileId }: { mediaFileId: string }) {
   const params = new URLSearchParams(location.search);
   const mediaItemId = params.get("mediaItemId") ?? "";
   const queryProfileId = params.get("profileId");
-  // A copy downloaded to this device plays instead of the stream — instant,
-  // works offline, same player. Not inside a watch party: the room syncs
-  // everyone on the server's stream.
+  // A copy downloaded to this device, in the same player. Not inside a watch
+  // party: the room syncs everyone on the server's stream.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const local = useMemo(() => (params.get("party") ? null : entryForFile(mediaFileId)), [mediaFileId]);
+  const saved = useMemo(() => (params.get("party") ? null : entryForFile(mediaFileId)), [mediaFileId]);
+  // Download or stream — whichever looks better (savedBeatsStream), or what
+  // the viewer picked in the quality menu. Offline it's always the download;
+  // null = online and still comparing.
+  const [savedPick, setSavedPick] = useState<{ fileId: string; use: boolean } | null>(null);
+  const useSaved = !saved ? false : !isOnline() ? true : savedPick?.fileId === mediaFileId ? savedPick.use : null;
+  const local = useMemo(() => (useSaved ? saved : null), [useSaved, saved]);
+  // Media time to continue from after switching download ↔ stream mid-play.
+  const switchAtRef = useRef<number | null>(null);
   // "dev" is the historical router default, not a real profile — resolve the
   // account's primary profile so heartbeats land on a real profileId row.
   // Offline there's no /profiles to ask: a download remembers its profile.
   const [profileId, setProfileId] = useState<string | null>(
-    queryProfileId && queryProfileId !== "dev" ? queryProfileId : (local?.profileId ?? null),
+    queryProfileId && queryProfileId !== "dev" ? queryProfileId : (saved?.profileId ?? null),
   );
   // Watch party membership, from the ?party= share link. Held in state so a
   // local leave() can drop the room without remounting the player.
@@ -845,9 +853,30 @@ export function WatchPage({ mediaFileId }: { mediaFileId: string }) {
     });
   }, [profileId]);
 
+  // Online with a download: can the stream beat it? Needs the source's height.
   useEffect(() => {
-    if (!profileId) return;
+    if (!saved || useSaved !== null) return;
     let cancelled = false;
+    void api
+      .GET("/media-items/{id}/files", { params: { path: { id: mediaItemId } } })
+      .then(({ data }) => data?.find((f) => f.mediaFileId === mediaFileId)?.video?.height ?? null)
+      .then(
+        (height) => savedBeatsStream(saved.quality, height, qualityCaps?.maxHeight ?? null),
+        () => true, // server unreachable after all: the download it is
+      )
+      .then((use) => {
+        if (!cancelled) setSavedPick({ fileId: mediaFileId, use });
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [saved, useSaved, mediaFileId]);
+
+  useEffect(() => {
+    if (!profileId || useSaved === null) return;
+    let cancelled = false;
+    const switchAt = switchAtRef.current ?? undefined;
     const startPlayback = async (): Promise<PlaybackStart> => {
       if (local) {
         // Still a real session when the server is up (non-negotiable #14) —
@@ -856,15 +885,22 @@ export function WatchPage({ mediaFileId }: { mediaFileId: string }) {
         const res = isOnline()
           ? await api
               .POST("/playback/start", {
-                body: { profileId, mediaItemId, mediaFileId, deviceProfile: BROWSER_DEVICE_PROFILE, local: true },
+                body: {
+                  profileId,
+                  mediaItemId,
+                  mediaFileId,
+                  deviceProfile: BROWSER_DEVICE_PROFILE,
+                  local: true,
+                  startPositionMs: switchAt,
+                },
               })
               .catch(() => null)
           : null;
         const data = res?.data;
         // Unsynced offline progress is newer than anything the server has.
         const queued = queuedWatch(mediaItemId);
-        let resumeMs = queued ? (queued.watched ? 0 : queued.positionMs) : (data?.resumePositionMs ?? 0);
-        if (!queued && !data) {
+        let resumeMs = switchAt ?? (queued ? (queued.watched ? 0 : queued.positionMs) : (data?.resumePositionMs ?? 0));
+        if (switchAt == null && !queued && !data) {
           const d = await fetchMediaItemDetail(mediaItemId, profileId).catch(() => null);
           resumeMs = d?.watch && !d.watch.watched ? d.watch.positionMs : 0;
         }
@@ -889,6 +925,7 @@ export function WatchPage({ mediaFileId }: { mediaFileId: string }) {
             // the server uses it for both the codec decision and the muxed
             // track. undefined leaves the file's default in charge.
             audioStreamIndex: prefs.audio?.streamIndex ?? undefined,
+            startPositionMs: switchAt,
           },
         });
         if (data) return data as PlaybackStart;
@@ -920,6 +957,7 @@ export function WatchPage({ mediaFileId }: { mediaFileId: string }) {
         // piece of per-session state that every OTHER restart path already
         // resets (handleQualityChange, runDecodeFallback, retryPlayback) must
         // be reset here too -- this is the one path those didn't cover.
+        switchAtRef.current = null;
         const prevMethod = startRef.current?.method;
         setStart(data);
         audioDecodeFallbackTriedRef.current = false;
@@ -977,8 +1015,13 @@ export function WatchPage({ mediaFileId }: { mediaFileId: string }) {
           if (data.resumePositionMs - anchor > 1000) {
             pendingSeekRef.current = { targetSec: (data.resumePositionMs - anchor) / 1000, nonce: srcNonceRef.current };
           }
-        } else if (data.resumePositionMs > 0) {
-          pendingSeekRef.current = { targetSec: data.resumePositionMs / 1000, nonce: srcNonceRef.current };
+        } else {
+          // The file is the media: its timeline is absolute (a previous
+          // stream's offset must not carry over).
+          applyTimelineOffset(0);
+          if (data.resumePositionMs > 0) {
+            pendingSeekRef.current = { targetSec: data.resumePositionMs / 1000, nonce: srcNonceRef.current };
+          }
         }
       })
       .catch((err: Error) => {
@@ -988,7 +1031,7 @@ export function WatchPage({ mediaFileId }: { mediaFileId: string }) {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mediaFileId, mediaItemId, profileId, local]);
+  }, [mediaFileId, mediaItemId, profileId, local, useSaved]);
 
   // One progress report: a heartbeat on the session, or — a download played
   // offline, or a heartbeat that couldn't reach the server — the offline
@@ -1649,7 +1692,7 @@ export function WatchPage({ mediaFileId }: { mediaFileId: string }) {
   // decides REMUX vs TRANSCODE for the new resolution) and swaps src on the
   // fresh timeline, mirroring the audio-track switch flow.
   const handleQualityChange = useCallback(
-    (label: string) => {
+    (label: string, opts?: { prefOnly?: boolean }) => {
       const opt = QUALITY_OPTIONS.find((o) => o.label === label);
       if (!opt) return;
       saveQualityPref({
@@ -1665,6 +1708,8 @@ export function WatchPage({ mediaFileId }: { mediaFileId: string }) {
         maxHeight: opt.maxHeight ?? null,
         maxVideoBitrateKbps: opt.maxVideoBitrateKbps ?? null,
       });
+      // Leaving the download for the stream: the new start picks the caps up.
+      if (opts?.prefOnly) return;
       const session = startRef.current;
       if (!session) return;
       // The video timeline starts at the resume point (media-absolute), not
@@ -2048,16 +2093,31 @@ export function WatchPage({ mediaFileId }: { mediaFileId: string }) {
       </DefaultMenuSection>
     ) : null;
 
-  // A download is the quality it was saved at — nothing to switch.
-  const qualityMenu = start && start.method !== "LOCAL" ? (
-    <DefaultMenuSection label="Quality">
-      <DefaultMenuRadioGroup
-        value={selectedQuality}
-        options={QUALITY_OPTIONS.map((o) => ({ label: o.label, value: o.label }))}
-        onChange={handleQualityChange}
-      />
-    </DefaultMenuSection>
-  ) : null;
+  // With a download on this device: "Downloaded" plays it, any stream
+  // quality switches back to streaming at the current position. Offline,
+  // there's only the download.
+  const savedOption = saved ? { label: `Downloaded · ${saved.quality === "original" ? "Original" : saved.quality}`, value: "saved" } : null;
+  const qualityMenu =
+    start && (start.method !== "LOCAL" || isOnline()) ? (
+      <DefaultMenuSection label="Quality">
+        <DefaultMenuRadioGroup
+          value={start.method === "LOCAL" ? "saved" : selectedQuality}
+          options={[
+            ...(savedOption ? [savedOption] : []),
+            ...QUALITY_OPTIONS.map((o) => ({ label: o.label, value: o.label })),
+          ]}
+          onChange={(v) => {
+            const toSaved = v === "saved";
+            if (saved && toSaved !== (start.method === "LOCAL")) {
+              // Download ↔ stream: a fresh start at the current media time.
+              switchAtRef.current = Math.round((playerRef.current?.currentTime ?? 0) * 1000 + timelineOffsetRef.current);
+              if (!toSaved) handleQualityChange(v, { prefOnly: true });
+              setSavedPick({ fileId: mediaFileId, use: toSaved });
+            } else if (!toSaved) handleQualityChange(v);
+          }}
+        />
+      </DefaultMenuSection>
+    ) : null;
 
   return (
     <div className="fixed inset-0 h-screen w-screen overflow-hidden bg-black text-white">

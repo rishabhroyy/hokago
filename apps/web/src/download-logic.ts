@@ -141,6 +141,18 @@ export function qualityOptions(file: PlayableFile, videoCodecs: readonly string[
   return originalIsBrowserPlayable(file, videoCodecs) ? [...distinct, "original"] : distinct;
 }
 
+/**
+ * Does a saved copy look at least as good as streaming would? "original" is
+ * the source itself. A capped copy wins when the stream can't beat its height
+ * (a small source, or the viewer capped streaming quality); a tie goes to the
+ * download — same picture, instant start, no server encode.
+ */
+export function savedBeatsStream(saved: DownloadQuality, sourceHeight: number | null, streamMaxHeight: number | null): boolean {
+  if (saved === "original") return true;
+  const streamHeight = Math.min(sourceHeight ?? Infinity, streamMaxHeight ?? Infinity);
+  return (saved === "720p" ? 720 : 1080) >= streamHeight;
+}
+
 /** The server variant for a quality pick: everything but "original" is a capped MP4 (h264/aac, faststart). */
 export function variantFor(q: DownloadQuality): { kind: "original" } | { kind: "transcode"; maxHeight: number } {
   if (q === "original") return { kind: "original" };

@@ -4,13 +4,45 @@ import { api } from "./api-client";
 import { queuedWatch } from "./offline";
 
 export type { LibrarySummary, MediaCard, MediaItemDetail, HomeResponse, HomeRow, HomeSlide };
+
+// ── Last-seen browse data ───────────────────────────────────────────────────
+// Offline, home/libraries/search render exactly as they last did online
+// (tiles of things not on this device grey out). Cache Storage, not
+// localStorage: a big library's item list doesn't fit in 5 MB. Dropped on
+// sign-out (clearAuth).
+
+export const BROWSE_CACHE = "hokago-offline-data";
+
+async function lastGood<T>(key: string, get: () => Promise<{ data?: T }>): Promise<T | undefined> {
+  try {
+    const { data } = await get();
+    if (data !== undefined && "caches" in self) {
+      void caches
+        .open(BROWSE_CACHE)
+        .then((c) => c.put(`/offline-data/${key}`, new Response(JSON.stringify(data))))
+        .catch(() => {});
+    }
+    return data;
+  } catch (err) {
+    // Server unreachable: the last answer it gave, if any.
+    const hit = "caches" in self ? await caches.match(`/offline-data/${key}`, { cacheName: BROWSE_CACHE }).catch(() => undefined) : undefined;
+    if (hit) return (await hit.json()) as T;
+    throw err;
+  }
+}
 // Libraries change only via admin action — one in-flight promise per session
 // is fine, and it keeps TopNav/Home/Library from triple-fetching on mount.
 let librariesPromise: Promise<LibrarySummary[]> | null = null;
 
 export function fetchLibraries(): Promise<LibrarySummary[]> {
   if (!librariesPromise) {
-    librariesPromise = api.GET("/libraries").then(({ data }) => data ?? []);
+    librariesPromise = lastGood("libraries", () => api.GET("/libraries")).then(
+      (data) => data ?? [],
+      (err: unknown) => {
+        librariesPromise = null; // don't pin a failure for the session
+        throw err;
+      },
+    );
   }
   return librariesPromise;
 }
@@ -22,7 +54,7 @@ function fixCreatedAt<T extends { createdAt: string | null }>(item: T): Omit<T, 
 }
 
 export async function fetchLibraryItems(id: string): Promise<MediaCard[]> {
-  const { data } = await api.GET("/libraries/{id}/items", { params: { path: { id } } });
+  const data = await lastGood(`library/${id}`, () => api.GET("/libraries/{id}/items", { params: { path: { id } } }));
   return (data ?? []).map(fixCreatedAt);
 }
 
@@ -33,9 +65,12 @@ let searchIndexPromise: Promise<MediaCard[]> | null = null;
 
 export function fetchSearchIndex(): Promise<MediaCard[]> {
   if (!searchIndexPromise) {
-    searchIndexPromise = fetchLibraries().then((libs) =>
-      Promise.all(libs.map((l) => fetchLibraryItems(l.id))).then((lists) => lists.flat()),
-    );
+    searchIndexPromise = fetchLibraries()
+      .then((libs) => Promise.all(libs.map((l) => fetchLibraryItems(l.id))).then((lists) => lists.flat()))
+      .catch((err: unknown) => {
+        searchIndexPromise = null;
+        throw err;
+      });
   }
   return searchIndexPromise;
 }
@@ -54,7 +89,7 @@ function fixHomeRow(row: ClientHomeRow): HomeRow {
 }
 
 export async function fetchHome(profileId?: string | null): Promise<HomeResponse | null> {
-  const { data } = await api.GET("/home", { params: profileId ? { query: { profileId } } : {} });
+  const data = await lastGood(`home/${profileId ?? ""}`, () => api.GET("/home", { params: profileId ? { query: { profileId } } : {} }));
   if (!data) return null;
   return {
     continueWatching: data.continueWatching,

@@ -136,6 +136,8 @@ export function clearAuth(): void {
   erase(REFRESH_KEY);
   erase(DEVICE_KEY);
   erase("hokago_last_profile"); // profile.ts's offline fallback
+  // browse-api's last-seen data and the SW's seen posters: another account's library must not linger
+  if ("caches" in self) for (const c of ["hokago-offline-data", "hokago-artwork-seen"]) void caches.delete(c);
   clearAccessCookie();
 }
 

@@ -16,9 +16,11 @@
  *  - UI fonts (/fonts list + /fonts/<hash> files): the self-hosted fonts
  *    the app and subtitles render with. Files are hash-addressed and
  *    immutable → cache first; the list → network first, cache fallback.
- *  - artwork: network as usual; only when that fails, the copy the page
- *    saved into `hokago-artwork` for a downloaded title (offline.ts) — so
- *    posters still show offline. The SW never adds to that cache itself.
+ *  - artwork: network as usual, and every poster seen is also kept in
+ *    `hokago-artwork-seen` (the newest SEEN_MAX) so offline browsing looks
+ *    like the last visit. When the network fails: the copy the page saved
+ *    for a downloaded title (`hokago-artwork`, offline.ts, never trimmed),
+ *    else the seen copy.
  *  - everything else — API, media, /health, download artifacts — is never
  *    touched: straight to the network, never cached.
  *
@@ -32,6 +34,9 @@ const PRECACHE = __PRECACHE__;
 const SHELL = `hokago-shell-${VERSION}`;
 const FONTS = "hokago-fonts";
 const ARTWORK = "hokago-artwork";
+const SEEN = "hokago-artwork-seen";
+// ponytail: plain FIFO trim by insertion order; an LRU if offline posters go missing in big libraries
+const SEEN_MAX = 600;
 const NAV_TIMEOUT_MS = 5000;
 const PRECACHED = new Set(PRECACHE);
 
@@ -125,11 +130,21 @@ async function fontList(request) {
   }
 }
 
-async function artwork(request) {
+async function keepSeen(request, res) {
+  const cache = await caches.open(SEEN);
+  await cache.put(request, res);
+  const keys = await cache.keys();
+  for (const k of keys.slice(0, Math.max(0, keys.length - SEEN_MAX))) await cache.delete(k);
+}
+
+async function artwork(event) {
+  const request = event.request;
   try {
-    return await fetch(request);
+    const res = await fetch(request);
+    if (res.status === 200) event.waitUntil(keepSeen(request, res.clone()).catch(() => {}));
+    return res;
   } catch (err) {
-    const hit = await caches.match(request, { cacheName: ARTWORK });
+    const hit = (await caches.match(request, { cacheName: ARTWORK })) ?? (await caches.match(request, { cacheName: SEEN }));
     if (hit) return isolated(hit);
     throw err;
   }
@@ -145,6 +160,6 @@ self.addEventListener("fetch", (event) => {
   if (PRECACHED.has(url.pathname)) return event.respondWith(cacheFirst(request, SHELL));
   if (url.pathname === "/fonts") return event.respondWith(fontList(request));
   if (/^\/fonts\/[^/]+$/.test(url.pathname)) return event.respondWith(cacheFirst(request, FONTS));
-  if (url.pathname.startsWith("/artwork/")) return event.respondWith(artwork(request));
+  if (url.pathname.startsWith("/artwork/")) return event.respondWith(artwork(event));
   // API, media, downloads: not ours to cache.
 });

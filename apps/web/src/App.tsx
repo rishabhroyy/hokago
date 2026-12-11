@@ -17,7 +17,7 @@ import { DownloadsView } from "./views/DownloadsView";
 import { WatchPage } from "./WatchPage";
 import { AdminView } from "./admin/AdminView";
 import { getSetupState } from "./setup-state";
-import { useConnectivity, useOnline } from "./useConnectivity";
+import { useConnectivity } from "./useConnectivity";
 import { useProfileId } from "./profile";
 import { Icon } from "./ui/icons";
 import { hideSplashUnlessHeld } from "./splash";
@@ -25,12 +25,8 @@ import { InstallPrompt } from "./ui/InstallPrompt";
 
 function Shell() {
   const { route } = useRouter();
-  const online = useOnline();
-  // Offline, browsing has nothing to show — home, libraries and search open
-  // your downloads instead (title pages of downloaded things still work).
-  if (!online && (route.view === "home" || route.view === "library" || route.view === "search")) {
-    return <ShellRoutes route={{ view: "downloads", seriesId: null }} />;
-  }
+  // Offline is the same app: home, libraries and search render their last-seen
+  // data with what isn't on this device greyed out (browse-api, Tile).
   return <ShellRoutes route={route} />;
 }
 
@@ -87,9 +83,7 @@ function Chrome() {
     <>
       {route.view !== "admin" && route.view !== "player" && <Backdrop />}
       {route.view !== "admin" && !signedOut && <TopNav />}
-      {!online && !["downloads", "home", "library", "search", "player", "admin"].includes(route.view) && (
-        <OfflineBanner />
-      )}
+      {!online && !["downloads", "player", "admin"].includes(route.view) && <OfflineBanner />}
       {justReconnected && route.view !== "admin" && (
         <div className="pointer-events-none fixed inset-x-0 bottom-[calc(var(--hokago-safe-bottom)+1.5rem)] z-50 flex justify-center">
           <div className="pointer-events-auto rounded-full border border-emerald-500/40 bg-emerald-500/90 px-5 py-2.5 text-meta font-bold text-white shadow-panel backdrop-blur">
@@ -108,10 +102,10 @@ function OfflineBanner() {
   return (
     <button
       onClick={() => navigate(paths.downloads())}
-      className="fixed inset-x-0 top-0 z-40 flex items-center justify-center gap-2 bg-amber-500/90 px-4 pb-2 pt-[calc(var(--hokago-safe-top)+0.5rem)] text-small font-bold text-black shadow-panel backdrop-blur"
+      className="fixed bottom-[calc(var(--hokago-safe-bottom)+1rem)] left-1/2 z-40 flex -translate-x-1/2 items-center gap-2 whitespace-nowrap rounded-full border border-line bg-card/90 px-4 py-2.5 text-small font-semibold text-ink-2 shadow-panel backdrop-blur-md transition-colors hover:text-ink"
     >
-      <Icon name="wifi-off" className="h-3.5 w-3.5" />
-      You're offline — your downloads still play
+      <Icon name="wifi-off" className="h-3.5 w-3.5 text-wii-deep" />
+      Offline · showing what's on this device
     </button>
   );
 }

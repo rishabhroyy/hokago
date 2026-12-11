@@ -4,8 +4,7 @@ import { paths, useRouter } from "../router";
 import { useIsAdmin, usePrimaryProfile } from "../profile";
 import { useSoundToggle, useWiiSound } from "./useWiiSound";
 import { clearAuth } from "../api-client";
-import { getNativeBridge, supportsDownloads } from "@hokago/native-bridge";
-import { isTvShell } from "../native";
+import { canDownload } from "../downloads";
 import { Icon } from "./icons";
 import { LogoMark } from "./Logo";
 import { popAndPing, starShower, useKonami, useReducedMotion } from "./effects";
@@ -64,10 +63,9 @@ export function TopNav() {
   });
 
   const reduced = useReducedMotion();
-  const tv = isTvShell();
-  const downloads = !tv && supportsDownloads();
+  const downloads = canDownload();
 
-  if (route.view === "player" || route.view === "login") return null;
+  if (route.view === "player" || route.view === "offlineWatch" || route.view === "login") return null;
 
   const go = (path: string, e: React.MouseEvent<HTMLElement>) => {
     s.select();
@@ -168,102 +166,80 @@ export function TopNav() {
             <Icon name="download" className="h-[17px] w-[17px]" />
           </button>
         )}
-        {!tv && (
-          <button
-            className={iconBtn(route.view === "party")}
-            title="Watch party"
-            aria-label="Join a watch party"
-            onClick={(e) => go(paths.party(), e)}
-          >
-            <Icon name="users" className="h-[17px] w-[17px]" />
-          </button>
-        )}
-        {!tv && (
-          <button
-            className={iconBtn(route.view === "search")}
-            title="Search"
-            aria-label="Search"
-            onClick={(e) => go(paths.search(), e)}
-          >
-            <Icon name="search" className="h-[17px] w-[17px]" />
-          </button>
-        )}
+        <button
+          className={iconBtn(route.view === "party")}
+          title="Watch party"
+          aria-label="Join a watch party"
+          onClick={(e) => go(paths.party(), e)}
+        >
+          <Icon name="users" className="h-[17px] w-[17px]" />
+        </button>
+        <button
+          className={iconBtn(route.view === "search")}
+          title="Search"
+          aria-label="Search"
+          onClick={(e) => go(paths.search(), e)}
+        >
+          <Icon name="search" className="h-[17px] w-[17px]" />
+        </button>
         <div ref={menuRef} className="relative">
           <button
             className="wii-btn ml-2 flex h-[34px] w-[34px] items-center justify-center overflow-hidden rounded-full font-display text-meta font-bold text-white transition-[box-shadow,transform] duration-150 hover:shadow-wii-ring active:scale-95"
-            title={tv ? "Accounts" : profile?.name ?? "account"}
+            title={profile?.name ?? "account"}
             onClick={() => setMenuOpen((o) => !o)}
           >
-            {!tv && profile?.avatarPath ? (
+            {profile?.avatarPath ? (
               <img src={profile.avatarPath} alt="" className="h-full w-full object-cover" />
             ) : (
-              tv ? <Icon name="users" className="h-[17px] w-[17px]" /> : (profile?.name?.[0] ?? "h").toUpperCase()
+              (profile?.name?.[0] ?? "h").toUpperCase()
             )}
           </button>
           {menuOpen && (
             <div className="panel absolute right-0 top-[48px] w-[220px] overflow-hidden rounded-panel py-1.5">
-              {!tv ? (
-                <>
-                  <div className="flex items-center gap-2.5 border-b border-line/70 px-4 pb-2.5 pt-2">
-                    {profile?.avatarPath && (
-                      <img src={profile.avatarPath} alt="" className="h-6 w-6 rounded-full object-cover" />
-                    )}
-                    <div className="min-w-0">
-                      <div className="truncate text-meta font-bold text-ink">{profile?.name ?? "…"}</div>
-                      <div className="text-small text-ink-3">{isAdmin ? "Admin" : "Member"}</div>
-                    </div>
-                  </div>
-                  {/* the toggles you set once and forget live here, not in the bar */}
-                  <button
-                    onClick={toggle}
-                    className="flex w-full items-center gap-2.5 px-4 py-2.5 text-left text-meta font-medium text-ink transition-colors hover:bg-wii/8 hover:text-wii-deep"
-                  >
-                    <Icon name={enabled ? "vol" : "mute"} className="h-4 w-4" />
-                    {enabled ? "Sounds on" : "Sounds off"}
-                  </button>
-                  <div className="my-1 h-px bg-line" />
-                  <button
-                    onClick={() => navigate(paths.prefs())}
-                    className="flex w-full items-center gap-2.5 px-4 py-2.5 text-left text-meta font-medium text-ink transition-colors hover:bg-wii/8 hover:text-wii-deep"
-                  >
-                    <Icon name="gear" className="h-4 w-4" />
-                    Preferences
-                  </button>
-                  {isAdmin && (
-                    <button
-                      onClick={() => navigate(paths.admin())}
-                      className="flex w-full items-center gap-2.5 px-4 py-2.5 text-left text-meta font-medium text-ink transition-colors hover:bg-wii/8 hover:text-wii-deep"
-                    >
-                      <Icon name="grid" className="h-4 w-4" />
-                      Admin panel
-                    </button>
-                  )}
-                  <button
-                    className="flex w-full items-center gap-2.5 px-4 py-2.5 text-left text-meta font-medium text-ink transition-colors hover:bg-accent/8 hover:text-accent"
-                    onClick={() => {
-                      clearAuth();
-                      location.assign("/login");
-                    }}
-                  >
-                    <Icon name="back" className="h-4 w-4 rotate-180" />
-                    Sign out
-                  </button>
-                </>
-              ) : (
-                <>
-                  <div className="border-b border-line/70 px-4 pb-2.5 pt-2">
-                    <div className="truncate text-meta font-bold text-ink">{getNativeBridge()?.appVersion ? `app v${getNativeBridge()!.appVersion}` : "…"}</div>
-                    <div className="text-kicker uppercase tracking-wider text-ink-3">this TV</div>
-                  </div>
-                  <button
-                    onClick={() => navigate(paths.accounts())}
-                    className="flex w-full items-center gap-2.5 px-4 py-2.5 text-left text-meta font-medium text-ink transition-colors hover:bg-wii/8 hover:text-wii-deep"
-                  >
-                    <Icon name="users" className="h-4 w-4" />
-                    Switch user / sign up
-                  </button>
-                </>
+              <div className="flex items-center gap-2.5 border-b border-line/70 px-4 pb-2.5 pt-2">
+                {profile?.avatarPath && (
+                  <img src={profile.avatarPath} alt="" className="h-6 w-6 rounded-full object-cover" />
+                )}
+                <div className="min-w-0">
+                  <div className="truncate text-meta font-bold text-ink">{profile?.name ?? "…"}</div>
+                  <div className="text-small text-ink-3">{isAdmin ? "Admin" : "Member"}</div>
+                </div>
+              </div>
+              {/* the toggles you set once and forget live here, not in the bar */}
+              <button
+                onClick={toggle}
+                className="flex w-full items-center gap-2.5 px-4 py-2.5 text-left text-meta font-medium text-ink transition-colors hover:bg-wii/8 hover:text-wii-deep"
+              >
+                <Icon name={enabled ? "vol" : "mute"} className="h-4 w-4" />
+                {enabled ? "Sounds on" : "Sounds off"}
+              </button>
+              <div className="my-1 h-px bg-line" />
+              <button
+                onClick={() => navigate(paths.prefs())}
+                className="flex w-full items-center gap-2.5 px-4 py-2.5 text-left text-meta font-medium text-ink transition-colors hover:bg-wii/8 hover:text-wii-deep"
+              >
+                <Icon name="gear" className="h-4 w-4" />
+                Preferences
+              </button>
+              {isAdmin && (
+                <button
+                  onClick={() => navigate(paths.admin())}
+                  className="flex w-full items-center gap-2.5 px-4 py-2.5 text-left text-meta font-medium text-ink transition-colors hover:bg-wii/8 hover:text-wii-deep"
+                >
+                  <Icon name="grid" className="h-4 w-4" />
+                  Admin panel
+                </button>
               )}
+              <button
+                className="flex w-full items-center gap-2.5 px-4 py-2.5 text-left text-meta font-medium text-ink transition-colors hover:bg-accent/8 hover:text-accent"
+                onClick={() => {
+                  clearAuth();
+                  location.assign("/login");
+                }}
+              >
+                <Icon name="back" className="h-4 w-4 rotate-180" />
+                Sign out
+              </button>
             </div>
           )}
         </div>

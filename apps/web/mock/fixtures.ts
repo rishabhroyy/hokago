@@ -127,7 +127,7 @@ export const files: MediaFileDescriptor[] = [
     bitrate: 8_200_000,
     video: { codec: "hevc", width: 1920, height: 1080, frameRate: 23.976, isHdr: false },
     audioTracks: [],
-    subtitleTracks: [],
+    subtitleTracks: [{ id: "sub-en", lang: "eng", title: null, format: "SRT", forced: false, sdh: false, requiresBurnIn: false }],
   },
 ];
 

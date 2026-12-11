@@ -1,6 +1,4 @@
 import { createHokagoClient } from "@hokago/contract/client";
-import { getNativeBridge, isTvShell } from "@hokago/native-bridge";
-import { getActiveAccount, updateActiveTokens, removeAccount, addAccount } from "./tv-session";
 
 const ACCESS_KEY = "hokago_access_token";
 const REFRESH_KEY = "hokago_refresh_token";
@@ -12,35 +10,12 @@ const DEVICE_KEY = "hokago_device_id";
 // and same-origin img/video/font requests always do.
 const ACCESS_COOKIE = "hokago_access";
 
-// ── Storage: bridge mirror in a shell, localStorage in a plain browser. The
-// native shells persist this to Keychain/Keystore on every write, so sessions
-// survive webview data wipes; the localStorage copy keeps the two in sync.
-function read(key: string): string | null {
-  const bridge = getNativeBridge();
-  if (bridge) return bridge.storage.get(key);
-  return localStorage.getItem(key);
-}
-
-function write(key: string, value: string): void {
-  const bridge = getNativeBridge();
-  if (bridge) bridge.storage.set(key, value);
-  localStorage.setItem(key, value);
-}
-
-function erase(key: string): void {
-  const bridge = getNativeBridge();
-  if (bridge) bridge.storage.delete(key);
-  localStorage.removeItem(key);
-}
+const read = (key: string): string | null => localStorage.getItem(key);
+const write = (key: string, value: string): void => localStorage.setItem(key, value);
+const erase = (key: string): void => localStorage.removeItem(key);
 
 export function storeAccessToken(token: string): void {
-  // TV mode: tokens live per-account, rotated in the active account object.
-  const active = getActiveAccount();
-  if (active) {
-    updateActiveTokens(token);
-  } else {
-    write(ACCESS_KEY, token);
-  }
+  write(ACCESS_KEY, token);
   const payload = JSON.parse(atob(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
   const maxAge = typeof payload.exp === "number" ? Math.max(60, Math.round(payload.exp - Date.now() / 1000)) : 900;
   document.cookie = `${ACCESS_COOKIE}=${token}; Path=/; SameSite=Lax; Max-Age=${maxAge}`;
@@ -50,7 +25,7 @@ function clearAccessCookie(): void {
   document.cookie = `${ACCESS_COOKIE}=; Path=/; SameSite=Lax; Max-Age=0`;
 }
 
-/** Seed the cookie from a token that survived a reload (active TV account or the legacy key). */
+/** Seed the cookie from a token that survived a reload. */
 const bootToken = getAccessToken();
 if (bootToken) storeAccessToken(bootToken);
 
@@ -63,30 +38,15 @@ export function getDeviceId(): string | null {
   return read(DEVICE_KEY);
 }
 
-/**
- * Commit a fresh auth result. TV mode: register it as a new account (making
- * it active). Everywhere else: the legacy single-session keys.
- */
+/** Commit a fresh auth result (login, setup). */
 export function storeAuthResult(auth: {
   accessToken: string;
   refreshToken: string;
   sessionId: string;
   deviceId: string | null;
-  username?: string;
 }): void {
-  if (isTvShell()) {
-    addAccount({
-      username: auth.username ?? "user",
-      accessToken: auth.accessToken,
-      refreshToken: auth.refreshToken,
-      sessionId: auth.sessionId,
-      deviceId: auth.deviceId,
-    });
-  } else {
-    write(ACCESS_KEY, auth.accessToken);
-    write(REFRESH_KEY, auth.refreshToken);
-    storeAccessToken(auth.accessToken);
-  }
+  write(REFRESH_KEY, auth.refreshToken);
+  storeAccessToken(auth.accessToken);
   storeDeviceId(auth.deviceId);
 }
 
@@ -94,14 +54,10 @@ export function storeAuthResult(auth: {
 let refreshInFlight: Promise<string | null> | null = null;
 
 function getAccessToken(): string | null {
-  const active = getActiveAccount();
-  if (active) return active.accessToken;
   return read(ACCESS_KEY);
 }
 
 function getRefreshToken(): string | null {
-  const active = getActiveAccount();
-  if (active) return active.refreshToken;
   return read(REFRESH_KEY);
 }
 
@@ -161,41 +117,27 @@ export async function ensureAccessToken(): Promise<string | null> {
 }
 
 /**
- * A session that can't refresh anymore is over. TV mode: drop that account
- * (revoke server-side, best-effort) and fall to the account switcher; a
- * browser goes to the login gate.
+ * A fresh token regardless of the cached one's remaining life — for a caller
+ * that just got a 401 with a token that looked valid (the OPFS download
+ * worker). Null when the session can't be refreshed.
  */
+export function forceRefreshAccessToken(): Promise<string | null> {
+  return refreshAccessToken();
+}
+
+/** A session that can't refresh anymore is over — back to the login gate. */
 function sessionDead(): void {
-  const active = getActiveAccount();
-  if (active) {
-    void fetch("/auth/logout", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ refreshToken: active.refreshToken }),
-    }).catch(() => {});
-    removeAccount(active.id);
-    location.assign("/");
-    return;
-  }
   clearAuth();
   if (location.pathname !== "/login") location.assign("/login");
 }
 
 export function clearAuth(): void {
-  const active = getActiveAccount();
-  if (active) {
-    void fetch("/auth/logout", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ refreshToken: active.refreshToken }),
-    }).catch(() => {});
-    removeAccount(active.id);
-    location.assign("/");
-    return;
-  }
   erase(ACCESS_KEY);
   erase(REFRESH_KEY);
   erase(DEVICE_KEY);
+  erase("hokago_last_profile"); // profile.ts's offline fallback
+  // browse-api's last-seen data and the SW's seen posters: another account's library must not linger
+  if ("caches" in self) for (const c of ["hokago-offline-data", "hokago-artwork-seen"]) void caches.delete(c);
   clearAccessCookie();
 }
 

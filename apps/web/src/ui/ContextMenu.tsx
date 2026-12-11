@@ -1,3 +1,4 @@
+import { createPortal } from "react-dom";
 import { useEffect, useRef } from "react";
 import { Icon, type IconName } from "./icons";
 import { useWiiSound } from "./useWiiSound";
@@ -56,7 +57,10 @@ export function ContextMenu({
     }
   }, [x, y]);
 
-  return (
+  // Portaled to <body>: inside a transformed ancestor (the title page's
+  // animated panel) `position: fixed` is relative to that ancestor, and the
+  // menu would open off-screen however it's clamped.
+  return createPortal(
     <>
       <div className="fixed inset-0 z-[90]" onClick={onClose} onContextMenu={(e) => { e.preventDefault(); onClose(); }} />
       <div
@@ -81,6 +85,7 @@ export function ContextMenu({
           </button>
         ))}
       </div>
-    </>
+    </>,
+    document.body,
   );
 }

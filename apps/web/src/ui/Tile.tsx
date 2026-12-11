@@ -2,6 +2,8 @@ import { useRef } from "react";
 import { Icon, type IconName } from "./icons";
 import { useWiiSound } from "./useWiiSound";
 import { spawnStar, useReducedMotion, zoomOpen } from "./effects";
+import { useDownloadedIds } from "../downloads";
+import { useOnline } from "../useConnectivity";
 
 export const HUE_CLASS: Record<number, string> = {
   1: "bg-gradient-to-br from-p1a to-p1b",
@@ -58,6 +60,11 @@ export function Tile({
   const artRef = useRef<HTMLDivElement>(null);
   const s = useWiiSound();
   const reduced = useReducedMotion();
+  // A movie, an episode, or a show with something saved on this device.
+  const ids = useDownloadedIds();
+  const downloaded = ids.has(item.id);
+  // Offline, only what can open greys in — like a music app's offline library.
+  const unavailable = !useOnline() && !downloaded && !(item.detailId && ids.has(item.detailId));
 
   const onMove = (e: React.PointerEvent) => {
     if (reduced) return;
@@ -73,8 +80,14 @@ export function Tile({
 
   return (
     <button
-      className="tile group w-full cursor-pointer bg-transparent text-left transition-transform duration-200 ease-snap hover:-translate-y-2 active:translate-y-[-3px] active:scale-[.98]"
+      className={`tile group w-full bg-transparent text-left transition-[transform,opacity,filter] duration-300 ease-snap ${
+        unavailable
+          ? "pointer-events-none cursor-default opacity-35 grayscale"
+          : "cursor-pointer hover:-translate-y-2 active:translate-y-[-3px] active:scale-[.98]"
+      }`}
       style={{ perspective: 640 }}
+      disabled={unavailable}
+      aria-label={unavailable ? `${item.title}, not downloaded` : undefined}
       onPointerEnter={() => {
         s.hover();
         onPrefetch?.(item);
@@ -115,6 +128,15 @@ export function Tile({
           {item.badge && (
             <span className="absolute left-2 top-2 z-[3] rounded-full bg-white/95 px-2 py-[3px] text-small dark:bg-paper font-bold text-wii-ink shadow-[0_2px_6px_-2px_rgba(60,40,30,0.4)]">
               {item.badge}
+            </span>
+          )}
+          {downloaded && (
+            <span
+              className="absolute right-2 top-2 z-[3] flex h-6 w-6 items-center justify-center rounded-full bg-wii-deep text-white shadow-[0_2px_6px_-2px_rgba(60,40,30,0.4)]"
+              title="Downloaded"
+              aria-label="Downloaded"
+            >
+              <Icon name="download" className="h-3.5 w-3.5" />
             </span>
           )}
           {item.progress != null && (

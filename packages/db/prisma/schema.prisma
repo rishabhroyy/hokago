@@ -174,6 +174,8 @@ enum PlaybackMethod {
   DIRECT_STREAM
   REMUX
   TRANSCODE
+  /// The client plays a copy it downloaded earlier — no bytes from us.
+  LOCAL
 }
 
 enum TranscodeState {
@@ -286,6 +288,7 @@ model Profile {
   playbackStates PlaybackState[]
   watchDays      WatchDay[]
   playbackSessions PlaybackSession[]
+  scopedSessions Session[]
   hostedParties  WatchParty[]    @relation("PartyHost")
   partyMembers   PartyMember[]
 
@@ -299,12 +302,21 @@ model Session {
   accountId        String    @db.Uuid
   account          Account   @relation(fields: [accountId], references: [id], onDelete: Cascade)
   refreshTokenHash String    @unique
-  /// Free-text label from legacy/web logins ("web"). Native clients send a
+  /// Free-text label from legacy/web logins ("web"). Browsers send a
   /// clientKey instead and get a real Device row + this FK.
   device           String?
   deviceId         String?   @db.Uuid
   authDevice       Device?   @relation("authDevice", fields: [deviceId], references: [id], onDelete: SetNull)
   userAgent        String?
+  /// Restricted-capability session. null = a normal full session. "jellyfin"
+  /// = a token minted for the Jellyfin compatibility layer (apps/jellyfin):
+  /// never rotates, never admin, bound to one profile, and the API's guard
+  /// default-denies every write except playback progress + watched marks.
+  scope            String?
+  /// The profile a scoped session acts as (Jellyfin user = hokago profile).
+  /// Null for normal sessions, which pick a profile per request.
+  profileId        String?   @db.Uuid
+  profile          Profile?  @relation(fields: [profileId], references: [id], onDelete: Cascade)
   createdAt        DateTime  @default(now())
   expiresAt        DateTime
   revokedAt        DateTime?
@@ -312,6 +324,7 @@ model Session {
   @@index([accountId])
   @@index([expiresAt])
   @@index([deviceId])
+  @@index([profileId])
   @@map("sessions")
 }
 

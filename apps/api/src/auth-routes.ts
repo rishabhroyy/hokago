@@ -6,6 +6,7 @@ import {
   verifyPassword,
   REFRESH_TOKEN_TTL_MS,
   invalidateSessionLiveness,
+  revokeScopedSessions,
   type AccessTokenPayload,
 } from "./auth.js";
 import {
@@ -32,8 +33,15 @@ import {
   InviteResponse,
   RegisterDeviceBody,
   RegisterDeviceResponse,
+  JellyfinLoginBody,
+  JellyfinLoginResponse,
+  JellyfinTokenBody,
+  JellyfinTokenResponse,
   ErrorResponse,
 } from "@hokago/contract/auth";
+import { timingSafeEqual } from "node:crypto";
+import type { FastifyRequest } from "fastify";
+import { JELLYFIN_SCOPE } from "./scope-guard.js";
 import { RateLimiter, rateLimited, clientIp } from "./rate-limit.js";
 import { z } from "zod";
 import type { ZodFastifyInstance } from "./fastify-zod.js";
@@ -48,6 +56,48 @@ const loginIpLimiter = new RateLimiter(15 * 60 * 1000, Number(process.env.HOKAGO
 const loginUserLimiter = new RateLimiter(15 * 60 * 1000, Number(process.env.HOKAGO_LOGIN_RATE_LIMIT_USERNAME ?? 10));
 const pairRequestLimiter = new RateLimiter(60 * 60 * 1000, 10);
 const pairStatusLimiter = new RateLimiter(60 * 1000, 20);
+
+// Jellyfin tokens don't expire (clients never re-prompt), so a scoped session
+// gets an effectively-infinite expiry; revocation is the only way it ends.
+const SCOPED_SESSION_TTL_MS = 100 * 365 * 24 * 60 * 60 * 1000;
+
+/**
+ * Real client IP for a login relayed by the Jellyfin layer. The layer is a
+ * separate process, so the socket peer is the layer itself; it forwards the
+ * Infuse client's IP in X-Hokago-Client-Ip. That header is only trusted when
+ * the request also proves it's the layer (X-Hokago-Layer-Secret matching
+ * HOKAGO_JELLYFIN_SECRET) — otherwise any caller could spoof an IP per
+ * attempt and walk around the per-IP limiter. Without a configured secret the
+ * layer's own address is the key (all relayed logins share one bucket), and
+ * the per-username limiter still applies to every attempt.
+ */
+function jellyfinLoginIp(req: FastifyRequest): string {
+  const secret = process.env.HOKAGO_JELLYFIN_SECRET;
+  const presented = req.headers["x-hokago-layer-secret"];
+  const forwarded = req.headers["x-hokago-client-ip"];
+  if (secret && typeof presented === "string" && typeof forwarded === "string" && forwarded.length > 0) {
+    const a = Buffer.from(presented);
+    const b = Buffer.from(secret);
+    if (a.length === b.length && timingSafeEqual(a, b)) return `jellyfin-client:${forwarded.slice(0, 64)}`;
+  }
+  return clientIp(req);
+}
+
+/** "alice" → (alice, null) ; "alice/Kids" → (alice, "Kids"). */
+function splitJellyfinUsername(raw: string): { username: string; profileName: string | null } {
+  const slash = raw.indexOf("/");
+  if (slash <= 0) return { username: raw.trim(), profileName: null };
+  return { username: raw.slice(0, slash).trim(), profileName: raw.slice(slash + 1).trim() || null };
+}
+
+/** Closest existing DevicePlatform for a Jellyfin client's Device name (Infuse reports e.g. "Apple TV", "iPad", "iPhone", "Mac"). */
+function jellyfinPlatform(deviceName: string | undefined): "IOS" | "IPADOS" | "MACOS" | "TVOS" {
+  const d = (deviceName ?? "").toLowerCase();
+  if (d.includes("tv")) return "TVOS";
+  if (d.includes("ipad")) return "IPADOS";
+  if (d.includes("mac")) return "MACOS";
+  return "IOS";
+}
 
 // How long a code stays valid on the TV screen before it must be re-requested.
 const PAIRING_TTL_MS = 10 * 60 * 1000;
@@ -66,7 +116,7 @@ async function ensurePrimaryProfile(accountId: string, username: string): Promis
 }
 
 /**
- * Native clients present a stable per-install clientKey. Upsert the Device row
+ * Clients (browsers via hokago_client_key) present a stable per-install clientKey. Upsert the Device row
  * against the given account — a clientKey that appears under a different
  * account (app reinstalled, handed-off device) is moved, so a re-login heals
  * it rather than erroring. Returns the device id, or null when no clientKey
@@ -201,7 +251,9 @@ export async function registerAuthRoutes(app: ZodFastifyInstance): Promise<void>
         where: { refreshTokenHash: hashOpaqueToken(req.body.refreshToken) },
         include: { account: true },
       });
-      if (!session || session.revokedAt || session.expiresAt < new Date()) {
+      // A scoped session's token must never mint a full-capability JWT —
+      // scoped tokens only exchange via /auth/jellyfin/token.
+      if (!session || session.scope !== null || session.revokedAt || session.expiresAt < new Date()) {
         return reply.code(401).send({ error: "refresh token invalid or revoked" });
       }
 
@@ -240,6 +292,141 @@ export async function registerAuthRoutes(app: ZodFastifyInstance): Promise<void>
     },
   );
 
+  // ── Jellyfin compatibility layer ───────────────────────────────────────────
+  // Same password check and the same brute-force limiters as /auth/login
+  // (per-username keyed on the account part, so "alice/Kids" can't dodge
+  // alice's bucket), but the session it mints is scoped: bound to one
+  // profile, never admin, non-rotating, default-deny writes (scope-guard.ts).
+  app.post(
+    "/auth/jellyfin/login",
+    {
+      preHandler: [
+        rateLimited(loginIpLimiter, (req) => jellyfinLoginIp(req)),
+        rateLimited(
+          loginUserLimiter,
+          (req) => `user:${splitJellyfinUsername((req.body as { username?: string }).username ?? "").username}`,
+        ),
+      ],
+      schema: {
+        body: JellyfinLoginBody,
+        response: { 200: JellyfinLoginResponse, 401: ErrorResponse, 429: ErrorResponse },
+      },
+    },
+    async (req, reply) => {
+      const { password, deviceId: clientDeviceId, deviceName, client } = req.body;
+      const { username, profileName } = splitJellyfinUsername(req.body.username);
+      const account = await db.account.findUnique({ where: { username } });
+      if (!account || account.disabled) return reply.code(401).send({ error: "invalid credentials" });
+      if (!(await verifyPassword(account.passwordHash, password))) {
+        return reply.code(401).send({ error: "invalid credentials" });
+      }
+
+      await ensurePrimaryProfile(account.id, account.username);
+      const profiles = await db.profile.findMany({ where: { accountId: account.id }, orderBy: { createdAt: "asc" } });
+      const profile = profileName
+        ? profiles.find((p) => p.name.toLowerCase() === profileName.toLowerCase())
+        : profiles[0];
+      // Same answer as a bad password — no profile-name enumeration.
+      if (!profile) return reply.code(401).send({ error: "invalid credentials" });
+
+      // One Device per (account, Jellyfin DeviceId) — prefixed so it can never
+      // collide with (and steal) a browser's clientKey.
+      const deviceId = clientDeviceId
+        ? await upsertDevice({
+            accountId: account.id,
+            clientKey: `jellyfin:${account.id}:${clientDeviceId}`,
+            name: deviceName ?? client ?? "Jellyfin client",
+            platform: jellyfinPlatform(deviceName),
+          })
+        : null;
+
+      // A re-login from the same install replaces its previous token for this
+      // profile instead of piling up live sessions.
+      const superseded = deviceId
+        ? await db.session.findMany({
+            where: { deviceId, profileId: profile.id, scope: JELLYFIN_SCOPE, revokedAt: null },
+            select: { id: true },
+          })
+        : [];
+
+      const token = generateOpaqueToken();
+      const label = `${client ?? "Jellyfin"}${deviceName ? ` · ${deviceName}` : ""} (${profile.name})`;
+      const session = await db.$transaction(async (tx) => {
+        if (superseded.length > 0) {
+          await tx.session.updateMany({
+            where: { id: { in: superseded.map((s) => s.id) } },
+            data: { revokedAt: new Date() },
+          });
+        }
+        return tx.session.create({
+          data: {
+            accountId: account.id,
+            refreshTokenHash: hashOpaqueToken(token),
+            scope: JELLYFIN_SCOPE,
+            profileId: profile.id,
+            device: label.slice(0, 200),
+            deviceId,
+            userAgent: req.headers["user-agent"] ?? null,
+            expiresAt: new Date(Date.now() + SCOPED_SESSION_TTL_MS),
+          },
+        });
+      });
+      for (const s of superseded) invalidateSessionLiveness(s.id);
+      await db.account.update({ where: { id: account.id }, data: { lastLoginAt: new Date() } });
+
+      return {
+        token,
+        sessionId: session.id,
+        accountId: account.id,
+        username: account.username,
+        profileId: profile.id,
+        profileName: profile.name,
+      };
+    },
+  );
+
+  // Scoped token → short-lived scoped access JWT. No rotation: the opaque
+  // token stays valid until revoked (Jellyfin clients keep one token forever).
+  app.post(
+    "/auth/jellyfin/token",
+    { schema: { body: JellyfinTokenBody, response: { 200: JellyfinTokenResponse, 401: ErrorResponse } } },
+    async (req, reply) => {
+      const session = await db.session.findUnique({
+        where: { refreshTokenHash: hashOpaqueToken(req.body.token) },
+        include: { account: true, profile: true },
+      });
+      if (
+        !session ||
+        session.scope !== JELLYFIN_SCOPE ||
+        !session.profile ||
+        session.revokedAt ||
+        session.expiresAt < new Date() ||
+        session.account.disabled
+      ) {
+        return reply.code(401).send({ error: "token invalid or revoked" });
+      }
+      if (session.deviceId) {
+        await db.device.update({ where: { id: session.deviceId }, data: { lastSeenAt: new Date() } }).catch(() => {});
+      }
+      const payload: AccessTokenPayload = {
+        accountId: session.accountId,
+        isAdmin: false,
+        sessionId: session.id,
+        scope: JELLYFIN_SCOPE,
+        profileId: session.profile.id,
+      };
+      return {
+        accessToken: app.jwt.sign(payload),
+        expiresInSec: 15 * 60,
+        sessionId: session.id,
+        accountId: session.accountId,
+        username: session.account.username,
+        profileId: session.profile.id,
+        profileName: session.profile.name,
+      };
+    },
+  );
+
   app.post(
     "/auth/password",
     {
@@ -253,6 +440,8 @@ export async function registerAuthRoutes(app: ZodFastifyInstance): Promise<void>
       if (!valid) return reply.code(401).send({ error: "current password is incorrect" });
       const passwordHash = await hashPassword(req.body.newPassword);
       await db.account.update({ where: { id: account.id }, data: { passwordHash } });
+      // Infuse re-prompts for the new password.
+      await revokeScopedSessions(account.id);
       return { changed: true };
     },
   );
@@ -275,6 +464,7 @@ export async function registerAuthRoutes(app: ZodFastifyInstance): Promise<void>
         createdAt: s.createdAt,
         expiresAt: s.expiresAt,
         revokedAt: s.revokedAt,
+        scope: s.scope,
       }));
     },
   );

@@ -1057,7 +1057,50 @@ export async function registerPlaybackRoutes(app: ZodFastifyInstance): Promise<v
       },
     },
     async (req, reply) => {
-    const { profileId, mediaItemId, mediaFileId, deviceProfile, subtitleTrackId, audioStreamIndex } = req.body;
+    const { profileId, mediaItemId, mediaFileId, deviceProfile, subtitleTrackId, audioStreamIndex, local, startPositionMs } = req.body;
+    const resumeAt = async (durationMs: number) =>
+      startPositionMs != null ? Math.min(startPositionMs, durationMs) : resumePositionMs(profileId, mediaItemId, durationMs);
+    if ((await db.profile.count({ where: { id: profileId, accountId: req.accountId } })) === 0) {
+      return reply.code(404).send({ error: "profile not found" });
+    }
+
+    // Scoped (Jellyfin-layer) tokens: the client (Infuse) decodes everything
+    // itself, so the session is always DIRECT_PLAY — no decision engine, no
+    // ffmpeg, no transcode slot. Bytes come from /media-files/:id/direct.
+    // A browser playing its own download (local) is the same shape, minus the
+    // bytes: method LOCAL. Still a real PlaybackSession either way
+    // (non-negotiable #14: every start records one).
+    if (req.scope || local) {
+      const method = req.scope ? ("DIRECT_PLAY" as const) : ("LOCAL" as const);
+      const file = await db.mediaFile.findUnique({
+        where: { id: mediaFileId },
+        select: { mediaItemId: true, durationMs: true },
+      });
+      if (!file || file.mediaItemId !== mediaItemId) return reply.code(404).send({ error: "media file not found" });
+      const durationMs = file.durationMs ?? 0;
+      const resumeMs = await resumeAt(durationMs);
+      const session = await db.playbackSession.create({
+        data: {
+          profileId,
+          mediaItemId,
+          mediaFileId,
+          method,
+          deviceProfile: { scope: req.scope ?? null, local: !req.scope, client: deviceProfile } as object,
+          positionMs: resumeMs,
+        },
+      });
+      void broadcastPresence();
+      return {
+        sessionId: session.id,
+        method,
+        reasons: [req.scope ? `scope:${req.scope}` : "local copy"],
+        playlistUrl: null,
+        streamUrl: null,
+        resumePositionMs: resumeMs,
+        absoluteDurationMs: durationMs,
+      };
+    }
+
     const candidate = await buildCandidateInput(mediaFileId, subtitleTrackId, audioStreamIndex);
     if (!candidate) return reply.code(404).send({ error: "media file not found" });
 
@@ -1069,7 +1112,7 @@ export async function registerPlaybackRoutes(app: ZodFastifyInstance): Promise<v
     // "reset" re-decides without any leftover ceiling.
     const decision = decidePlaybackMethod(candidate.input, deviceProfile);
     const profile = normalizeDeviceProfile(deviceProfile);
-    const resumeMs = await resumePositionMs(profileId, mediaItemId, candidate.durationMs);
+    const resumeMs = await resumeAt(candidate.durationMs);
 
     // The stream origin must equal the client's reported offset exactly, or
     // sub/clock sync drifts. REMUX fast-seeks and can only start at the

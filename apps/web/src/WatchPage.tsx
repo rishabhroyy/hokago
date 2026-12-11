@@ -32,12 +32,16 @@ import type { WatchPartyResponse } from "@hokago/contract/watch-party";
 import { api } from "./api-client";
 import { BROWSER_DEVICE_PROFILE } from "./device-profile";
 import { getPrimaryProfile } from "./profile";
-import { clearDetailCache, fetchMediaItemDetail } from "./browse-api";
+import { clearDetailCache, fetchMediaItemDetail, keepDetailOffline } from "./browse-api";
 import { paths, useRouter } from "./router";
 import { Icon } from "./ui/icons";
 import { loadTrackPrefs, matchAudioPref, matchSubtitlePref, saveAudioPref, saveQualityPref, saveSubtitlePref, saveVolumePref, type TrackPrefs } from "./track-prefs";
 import { audioTrackLabel } from "./language-names";
-import { useJassubRenderer } from "./useJassubRenderer";
+import { useJassubRenderer, type LocalSubtitleSource } from "./useJassubRenderer";
+import { entryForFile, queueWatchState, queuedWatch } from "./offline";
+import { savedBeatsStream } from "./download-logic";
+import { localFile } from "./opfs";
+import { isOnline } from "./useConnectivity";
 import { useParty, type PartyCommand } from "./useParty";
 import { leaveParty, linkPartySession } from "./party-api";
 
@@ -62,6 +66,18 @@ const DIRECT_PLAY_STALL_MS = 8_000;
 // here): transcode playlists are numbered in segment units, so the playlist's
 // first segment index (segmentFrom) is derived from this.
 const HLS_SEGMENT_SECONDS = 4;
+
+// The file itself is the media (seeks are client-side, nothing to restart
+// server-side): a direct-played file, or this device's downloaded copy.
+const isFileMethod = (m: PlaybackStart["method"] | undefined) => m === "DIRECT_PLAY" || m === "LOCAL";
+
+const isAssFormat = (format: string) => format === "ASS" || format === "SSA";
+
+/** SRT (and TX3G, which downloads package as SRT) → WebVTT for a native track. */
+function toVtt(text: string): string {
+  if (text.trimStart().startsWith("WEBVTT")) return text;
+  return "WEBVTT\n\n" + text.replace(/\r/g, "").replace(/(\d\d:\d\d:\d\d),(\d\d\d)/g, "$1.$2");
+}
 
 const eq = (a: string | null | undefined, b: string | null | undefined) =>
   (a ?? "").trim().toLowerCase() === (b ?? "").trim().toLowerCase();
@@ -365,14 +381,44 @@ function PlayerTimeClock({
   return <span className="font-mono tabular-nums">{formatClock(shown)}</span>;
 }
 
+/**
+ * Where playback is (s), from the <video> itself — the truth even when
+ * vidstack's state is off (it reports its duration as the time once it
+ * believes the media ended).
+ */
+function mediaTime(player: MediaPlayerInstance | null | undefined): number {
+  const v = player?.el?.querySelector("video");
+  const t = v?.currentTime ?? player?.currentTime ?? 0;
+  return Number.isFinite(t) ? t : 0;
+}
+
 export function WatchPage({ mediaFileId }: { mediaFileId: string }) {
   const { navigate } = useRouter();
   const params = new URLSearchParams(location.search);
   const mediaItemId = params.get("mediaItemId") ?? "";
   const queryProfileId = params.get("profileId");
+  // A copy downloaded to this device, in the same player. Not inside a watch
+  // party: the room syncs everyone on the server's stream.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const saved = useMemo(() => (params.get("party") ? null : entryForFile(mediaFileId)), [mediaFileId]);
+  // Download or stream — whichever looks better (savedBeatsStream), or what
+  // the viewer picked in the quality menu. Offline it's always the download;
+  // null = online and still comparing.
+  // Latched per file: connectivity flapping mid-play must not swap the source
+  // under the viewer (a recomputed choice would unload the playing download).
+  const [savedPick, setSavedPick] = useState<{ fileId: string; use: boolean } | null>(() =>
+    saved && !isOnline() ? { fileId: mediaFileId, use: true } : null,
+  );
+  const useSaved = !saved ? false : savedPick?.fileId === mediaFileId ? savedPick.use : null;
+  const local = useMemo(() => (useSaved ? saved : null), [useSaved, saved]);
+  // Media time to continue from after switching download ↔ stream mid-play.
+  const switchAtRef = useRef<number | null>(null);
   // "dev" is the historical router default, not a real profile — resolve the
   // account's primary profile so heartbeats land on a real profileId row.
-  const [profileId, setProfileId] = useState<string | null>(queryProfileId && queryProfileId !== "dev" ? queryProfileId : null);
+  // Offline there's no /profiles to ask: a download remembers its profile.
+  const [profileId, setProfileId] = useState<string | null>(
+    queryProfileId && queryProfileId !== "dev" ? queryProfileId : (saved?.profileId ?? null),
+  );
   // Watch party membership, from the ?party= share link. Held in state so a
   // local leave() can drop the room without remounting the player.
   const [partyId, setPartyId] = useState<string | null>(params.get("party"));
@@ -648,6 +694,65 @@ export function WatchPage({ mediaFileId }: { mediaFileId: string }) {
     return () => cancelAnimationFrame(raf);
   }, [keyNonce, start?.method]);
 
+  // Object URLs over the downloaded files (disk-backed, no copy into memory):
+  // the media, and each non-ASS subtitle as WebVTT for a native track.
+  const [localUrls, setLocalUrls] = useState<{ media: string; vtt: Record<string, string> } | null>(null);
+  useEffect(() => {
+    setLocalUrls(null);
+    if (!local) return;
+    const urls: string[] = [];
+    let cancelled = false;
+    void (async () => {
+      const file = await localFile(local.downloadId, local.mediaFile).catch(() => null);
+      if (cancelled) return;
+      if (!file) {
+        // Evicted by the browser (iOS after 7 idle days) or an OPFS error:
+        // stream it if the server's there, else say so.
+        if (isOnline()) return setSavedPick({ fileId: mediaFileId, use: false });
+        return setError("This download is missing from this device.");
+      }
+      // OPFS files carry no MIME type; Safari wants one on a blob it plays.
+      const media = URL.createObjectURL(file.slice(0, file.size, local.mediaFile.endsWith(".webm") ? "video/webm" : "video/mp4"));
+      urls.push(media);
+      const vtt: Record<string, string> = {};
+      for (const t of local.subtitles) {
+        if (isAssFormat(t.format)) continue;
+        const sub = await localFile(local.downloadId, t.file).catch(() => null);
+        if (!sub) continue;
+        vtt[t.trackId] = URL.createObjectURL(new Blob([toVtt(await sub.text())], { type: "text/vtt" }));
+        urls.push(vtt[t.trackId]);
+      }
+      if (cancelled) return urls.forEach((u) => URL.revokeObjectURL(u));
+      setLocalUrls({ media, vtt });
+    })();
+    return () => {
+      cancelled = true;
+      urls.forEach((u) => URL.revokeObjectURL(u));
+    };
+  }, [local]);
+
+  // ASS text + packaged fonts for JASSUB, read from the download.
+  const localSubs = useMemo<LocalSubtitleSource | null>(
+    () =>
+      local && {
+        subContent: async (trackId) => {
+          const t = local.subtitles.find((x) => x.trackId === trackId);
+          const file = t ? await localFile(local.downloadId, t.file) : null;
+          return file ? file.text() : null;
+        },
+        fonts: async () => {
+          const all = await Promise.all(
+            local.fonts.map(async (f) => {
+              const file = await localFile(local.downloadId, f);
+              return file ? new Uint8Array(await file.arrayBuffer()) : null;
+            }),
+          );
+          return all.filter((f) => f !== null);
+        },
+      },
+    [local],
+  );
+
   // Track list ('s audio/subtitle switcher, Step 8) — text formats only;
   // PGS/VOBSUB never show up here since /tracks still lists them but the
   // subtitle-text route 422s for bitmap formats (server forces burn-in instead).
@@ -658,6 +763,38 @@ export function WatchPage({ mediaFileId }: { mediaFileId: string }) {
     // tracks (see tracksForFile).
     setTracksForFile(null);
     let cancelled = false;
+    if (local) {
+      // The download's own sidecars are the track list; its audio is the one
+      // the server muxed in. Scrubber previews still come from the server when
+      // it's reachable.
+      const subs: SubtitleTrackInfo[] = local.subtitles.map((t) => ({
+        id: t.trackId,
+        lang: t.lang,
+        title: null,
+        format: t.format,
+        forced: false,
+        sdh: false,
+        requiresBurnIn: false,
+      }));
+      setSubtitles(subs);
+      setAudioTracks([]);
+      setSelectedAudioIndex(null);
+      setFonts([]);
+      const subtitleDefault =
+        prefs.subtitle === null ? null : ((matchSubtitlePref(subs, prefs.subtitle) ?? subs[0])?.id ?? null);
+      setSubtitleSelection(subtitleDefault);
+      setMountDefaultId(subtitleDefault);
+      setTracksForFile(mediaFileId);
+      api
+        .GET("/media-files/{id}/trickplay", { params: { path: { id: mediaFileId } } })
+        .then(({ data }) => {
+          if (!cancelled && data) setTrickplay(data);
+        })
+        .catch(() => {});
+      return () => {
+        cancelled = true;
+      };
+    }
     api
       .GET("/media-files/{id}/tracks", { params: { path: { id: mediaFileId } } })
       .then(({ data }) => {
@@ -706,7 +843,7 @@ export function WatchPage({ mediaFileId }: { mediaFileId: string }) {
     return () => {
       cancelled = true;
     };
-  }, [mediaFileId, prefs.audio]);
+  }, [mediaFileId, prefs.audio, local]);
 
   // JASSUB renders ASS client-side — attached directly to the underlying
   // <video>, independent of DIRECT_PLAY/REMUX/TRANSCODE, since libass just
@@ -718,11 +855,13 @@ export function WatchPage({ mediaFileId }: { mediaFileId: string }) {
   useJassubRenderer({
     videoEl,
     subtitleId: tracksForFile === mediaFileId ? (subtitleSelection ?? null) : null,
-    subtitles: renderable,
+    // A download's SRT/VTT play as native tracks; only its ASS needs libass.
+    subtitles: local ? renderable.filter((t) => isAssFormat(t.format)) : renderable,
     mediaFileId,
     fonts,
     timelineOffsetMs,
     onRenderFailed: handleSubtitleRenderFailed,
+    local: localSubs,
   });
 
   // Deep links / reloads sometimes carry no real profileId — resolve the
@@ -734,10 +873,68 @@ export function WatchPage({ mediaFileId }: { mediaFileId: string }) {
     });
   }, [profileId]);
 
+  // Online with a download: can the stream beat it? Needs the source's height.
   useEffect(() => {
-    if (!profileId) return;
+    if (!saved || useSaved !== null) return;
+    if (!isOnline()) return setSavedPick({ fileId: mediaFileId, use: true });
     let cancelled = false;
-    const startPlayback = async () => {
+    void api
+      .GET("/media-items/{id}/files", { params: { path: { id: mediaItemId } } })
+      .then(({ data }) => data?.find((f) => f.mediaFileId === mediaFileId)?.video?.height ?? null)
+      .then(
+        (height) => savedBeatsStream(saved.quality, height, qualityCaps?.maxHeight ?? null),
+        () => true, // server unreachable after all: the download it is
+      )
+      .then((use) => {
+        if (!cancelled) setSavedPick({ fileId: mediaFileId, use });
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [saved, useSaved, mediaFileId]);
+
+  useEffect(() => {
+    if (!profileId || useSaved === null) return;
+    let cancelled = false;
+    const switchAt = switchAtRef.current ?? undefined;
+    const startPlayback = async (): Promise<PlaybackStart> => {
+      if (local) {
+        // Still a real session when the server is up (non-negotiable #14) —
+        // "who's watching" and live progress work as for a stream. Offline,
+        // there's no session: progress queues and syncs on reconnect.
+        const res = isOnline()
+          ? await api
+              .POST("/playback/start", {
+                body: {
+                  profileId,
+                  mediaItemId,
+                  mediaFileId,
+                  deviceProfile: BROWSER_DEVICE_PROFILE,
+                  local: true,
+                  startPositionMs: switchAt,
+                },
+              })
+              .catch(() => null)
+          : null;
+        const data = res?.data;
+        // Unsynced offline progress is newer than anything the server has.
+        const queued = queuedWatch(mediaItemId);
+        let resumeMs = switchAt ?? (queued ? (queued.watched ? 0 : queued.positionMs) : (data?.resumePositionMs ?? 0));
+        if (switchAt == null && !queued && !data) {
+          const d = await fetchMediaItemDetail(mediaItemId, profileId).catch(() => null);
+          resumeMs = d?.watch && !d.watch.watched ? d.watch.positionMs : 0;
+        }
+        return {
+          sessionId: data?.sessionId ?? "",
+          method: "LOCAL",
+          reasons: data?.reasons ?? ["local copy, offline"],
+          playlistUrl: null,
+          streamUrl: null,
+          resumePositionMs: resumeMs,
+          absoluteDurationMs: data?.absoluteDurationMs ?? local.durationMs ?? 0,
+        };
+      }
       for (let attempt = 0; ; attempt++) {
         const { data, response } = await api.POST("/playback/start", {
           body: {
@@ -749,6 +946,7 @@ export function WatchPage({ mediaFileId }: { mediaFileId: string }) {
             // the server uses it for both the codec decision and the muxed
             // track. undefined leaves the file's default in charge.
             audioStreamIndex: prefs.audio?.streamIndex ?? undefined,
+            startPositionMs: switchAt,
           },
         });
         if (data) return data as PlaybackStart;
@@ -766,11 +964,13 @@ export function WatchPage({ mediaFileId }: { mediaFileId: string }) {
           // StrictMode double-mount: this /start was the mount-1 attempt, the
           // effect already cleaned up. Kill the server session so it doesn't
           // transcode the whole file for a player that will never mount.
-          api
-            .POST("/playback/{sessionId}/stop", {
-              params: { path: { sessionId: data.sessionId } },
-            })
-            .catch(() => {});
+          if (data.sessionId) {
+            api
+              .POST("/playback/{sessionId}/stop", {
+                params: { path: { sessionId: data.sessionId } },
+              })
+              .catch(() => {});
+          }
           return;
         }
         // A title change (mediaFileId) reuses this WatchPage instance rather
@@ -778,6 +978,7 @@ export function WatchPage({ mediaFileId }: { mediaFileId: string }) {
         // piece of per-session state that every OTHER restart path already
         // resets (handleQualityChange, runDecodeFallback, retryPlayback) must
         // be reset here too -- this is the one path those didn't cover.
+        switchAtRef.current = null;
         const prevMethod = startRef.current?.method;
         setStart(data);
         audioDecodeFallbackTriedRef.current = false;
@@ -835,8 +1036,13 @@ export function WatchPage({ mediaFileId }: { mediaFileId: string }) {
           if (data.resumePositionMs - anchor > 1000) {
             pendingSeekRef.current = { targetSec: (data.resumePositionMs - anchor) / 1000, nonce: srcNonceRef.current };
           }
-        } else if (data.resumePositionMs > 0) {
-          pendingSeekRef.current = { targetSec: data.resumePositionMs / 1000, nonce: srcNonceRef.current };
+        } else {
+          // The file is the media: its timeline is absolute (a previous
+          // stream's offset must not carry over).
+          applyTimelineOffset(0);
+          if (data.resumePositionMs > 0) {
+            pendingSeekRef.current = { targetSec: data.resumePositionMs / 1000, nonce: srcNonceRef.current };
+          }
         }
       })
       .catch((err: Error) => {
@@ -845,40 +1051,66 @@ export function WatchPage({ mediaFileId }: { mediaFileId: string }) {
     return () => {
       cancelled = true;
     };
-  }, [mediaFileId, mediaItemId, profileId]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mediaFileId, mediaItemId, profileId, local, useSaved]);
+
+  // One progress report: a heartbeat on the session, or — a download played
+  // offline, or a heartbeat that couldn't reach the server — the offline
+  // queue, flushed to /watch-state/sync on reconnect.
+  const reportProgress = useCallback(() => {
+    const player = playerRef.current;
+    const session = startRef.current;
+    if (!player || !session) return;
+    const positionMs = Math.round(mediaTime(player) * 1000 + timelineOffsetRef.current);
+    // Media-absolute duration: the element's duration is stream-relative on
+    // resumed streams; adding the timeline offset yields the file's total.
+    const durationMs = player.duration ? Math.round(player.duration * 1000 + timelineOffsetRef.current) : undefined;
+    const queue = () => {
+      if (session.method !== "LOCAL") return;
+      queueWatchState(
+        {
+          mediaItemId,
+          positionMs,
+          durationMs: durationMs ?? null,
+          watched: durationMs != null && positionMs >= durationMs * 0.95,
+          lastWatchedAt: new Date().toISOString(),
+        },
+        profileId,
+      );
+    };
+    if (!session.sessionId) return queue();
+    api
+      .POST("/playback/{sessionId}/heartbeat", {
+        params: { path: { sessionId: session.sessionId } },
+        body: { positionMs, durationMs },
+      })
+      .then(({ response }) => {
+        if (!response?.ok) queue();
+      }, queue);
+  }, [mediaItemId, profileId]);
 
   // Heartbeat + stop: the entire server-side watch-state machine
   // (PlaybackState, continue-watching, resume position, watch-day stats) is
   // fed from these two calls — without them nothing tracks anything.
   useEffect(() => {
-    if (!start?.sessionId) return;
+    const sessionId = start?.sessionId;
+    const offlineLocal = start?.method === "LOCAL" && !sessionId;
+    if (!sessionId && !offlineLocal) return;
 
-    const heartbeat = () => {
-      const player = playerRef.current;
-      if (!player) return;
-      // Media-absolute duration: the element's duration is stream-relative on
-      // resumed streams; adding the timeline offset yields the file's total.
-      const durationMs = player.duration ? Math.round(player.duration * 1000 + timelineOffsetRef.current) : undefined;
-      api
-        .POST("/playback/{sessionId}/heartbeat", {
-          params: { path: { sessionId: start.sessionId } },
-          body: { positionMs: Math.round(player.currentTime * 1000 + timelineOffsetRef.current), durationMs },
-        })
-        .catch(() => {});
-    };
     const stop = () => {
+      if (offlineLocal) return reportProgress();
       // keepalive: the fetch must survive tab close — without it the browser
       // cancels in-flight requests on unload and the ffmpeg child keeps
       // running until the server's idle reaper notices (5 min later).
       api
         .POST("/playback/{sessionId}/stop", {
-          params: { path: { sessionId: start.sessionId } },
+          params: { path: { sessionId: sessionId! } },
           keepalive: true,
         })
         .catch(() => {});
     };
 
-    const interval = window.setInterval(heartbeat, HEARTBEAT_MS);
+    const interval = window.setInterval(reportProgress, HEARTBEAT_MS);
     // Tab close: React unmount doesn't reliably run — pagehide does.
     window.addEventListener("pagehide", stop);
     return () => {
@@ -889,8 +1121,21 @@ export function WatchPage({ mediaFileId }: { mediaFileId: string }) {
       // cached detail (the series page most of all) is now stale. Drop it so
       // back-navigation refetches and gray-out / durations render fresh.
       clearDetailCache();
+      // Played a download online: refresh its offline snapshot so a later
+      // offline resume starts where this session left off. (The server has
+      // the stop by now or shortly — the stop is fire-and-forget.)
+      if (sessionId && start?.method === "LOCAL") {
+        window.setTimeout(() => {
+          void keepDetailOffline(mediaItemId, profileId);
+          if (local?.seriesId) void keepDetailOffline(local.seriesId, profileId);
+        }, 1500);
+      }
     };
-  }, [start?.sessionId]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // Keyed on the session, never the method: a quality/audio/seek restart
+    // keeps the session and may switch REMUX <-> TRANSCODE, and re-running
+    // this would stop() the very session that just restarted.
+  }, [start?.sessionId, reportProgress]);
 
   // Unifies every restart path (seek / audio / quality): the server responds
   // with the method, the exact media time the new stream starts at
@@ -902,7 +1147,7 @@ export function WatchPage({ mediaFileId }: { mediaFileId: string }) {
   // load must not apply it (see handleCanPlay).
   const applyRestart = useCallback(
     (method: PlaybackStart["method"], segmentFrom: number | null, actualStartMs: number | null | undefined, targetMs: number) => {
-      if (method === "DIRECT_PLAY") {
+      if (isFileMethod(method)) {
         // The file itself is the media: offset 0, seek to the exact target.
         applyTimelineOffset(0);
         pendingSeekRef.current = { targetSec: targetMs / 1000, nonce: srcNonceRef.current };
@@ -1042,7 +1287,7 @@ export function WatchPage({ mediaFileId }: { mediaFileId: string }) {
       run: async () => {
         const sessionId = startRef.current?.sessionId;
         // DIRECT_PLAY seeks are purely local (the file is the media).
-        if (!sessionId || startRef.current?.method === "DIRECT_PLAY") return { ok: true, restarted: false };
+        if (!sessionId || isFileMethod(startRef.current?.method)) return { ok: true, restarted: false };
         const { data, response } = await api.POST("/playback/{sessionId}/seek", {
           params: { path: { sessionId } },
           body: { positionMs: targetMs },
@@ -1187,7 +1432,7 @@ export function WatchPage({ mediaFileId }: { mediaFileId: string }) {
         if (stateChanged || drifted) {
           userPausedRef.current = cmd.state !== "PLAYING";
           if (drifted) {
-            if (session.method === "DIRECT_PLAY") {
+            if (isFileMethod(session.method)) {
               // The file is the media: seek and set state directly.
               player.currentTime = Math.max(0, targetMs / 1000);
               if (cmd.state === "PLAYING") player.play().catch(() => {});
@@ -1267,7 +1512,7 @@ export function WatchPage({ mediaFileId }: { mediaFileId: string }) {
     const targetMs = party.party.positionMs;
     party.control("PLAYING", targetMs);
     userPausedRef.current = false;
-    if (startRef.current?.method === "DIRECT_PLAY") {
+    if (isFileMethod(startRef.current?.method)) {
       const player = playerRef.current;
       if (player) {
         player.currentTime = Math.max(0, targetMs / 1000);
@@ -1308,10 +1553,10 @@ export function WatchPage({ mediaFileId }: { mediaFileId: string }) {
           : { streamIndex: absoluteIndex, id: null, lang: null, title: null },
       );
       const session = startRef.current;
-      if (!session || session.method === "DIRECT_PLAY") return;
+      if (!session || isFileMethod(session.method)) return;
       // The video timeline starts at the resume point (media-absolute), not
       // zero — convert before telling the server where to restart.
-      const positionMs = Math.round((playerRef.current?.currentTime ?? 0) * 1000 + timelineOffsetRef.current);
+      const positionMs = Math.round(mediaTime(playerRef.current) * 1000 + timelineOffsetRef.current);
       const sessionId = session.sessionId;
       commitRestart({
         attempt: 0,
@@ -1471,7 +1716,7 @@ export function WatchPage({ mediaFileId }: { mediaFileId: string }) {
   // decides REMUX vs TRANSCODE for the new resolution) and swaps src on the
   // fresh timeline, mirroring the audio-track switch flow.
   const handleQualityChange = useCallback(
-    (label: string) => {
+    (label: string, opts?: { prefOnly?: boolean }) => {
       const opt = QUALITY_OPTIONS.find((o) => o.label === label);
       if (!opt) return;
       saveQualityPref({
@@ -1487,11 +1732,13 @@ export function WatchPage({ mediaFileId }: { mediaFileId: string }) {
         maxHeight: opt.maxHeight ?? null,
         maxVideoBitrateKbps: opt.maxVideoBitrateKbps ?? null,
       });
+      // Leaving the download for the stream: the new start picks the caps up.
+      if (opts?.prefOnly) return;
       const session = startRef.current;
       if (!session) return;
       // The video timeline starts at the resume point (media-absolute), not
       // zero — convert before telling the server where to restart.
-      const positionMs = Math.round((playerRef.current?.currentTime ?? 0) * 1000 + timelineOffsetRef.current);
+      const positionMs = Math.round(mediaTime(playerRef.current) * 1000 + timelineOffsetRef.current);
       const sessionId = session.sessionId;
       commitRestart({
         attempt: 0,
@@ -1566,7 +1813,7 @@ export function WatchPage({ mediaFileId }: { mediaFileId: string }) {
   // instead (server-driven restarts).
   // `audioTracks` is non-standard (Chrome/Safari) and missing from lib.dom.
   useEffect(() => {
-    if (start?.method !== "DIRECT_PLAY" || !videoEl || !prefs.audio) return;
+    if (!isFileMethod(start?.method) || !videoEl || !prefs.audio) return;
     const list = (videoEl as HTMLVideoElement & { audioTracks?: NativeAudioTrackList }).audioTracks;
     if (!list || list.length === 0) return;
     const { audio } = prefs;
@@ -1720,7 +1967,7 @@ export function WatchPage({ mediaFileId }: { mediaFileId: string }) {
   // rather than just letting tryAudioDecodeFallback retry.
   const tryVideoDecodeFallback = useCallback((): boolean => {
     const session = startRef.current;
-    if (!session || session.method === "DIRECT_PLAY" || videoDecodeFallbackTriedRef.current) return false;
+    if (!session || isFileMethod(session.method) || videoDecodeFallbackTriedRef.current) return false;
     videoDecodeFallbackTriedRef.current = true;
     runDecodeFallback("reportVideoDecodeError");
     return true;
@@ -1788,11 +2035,11 @@ export function WatchPage({ mediaFileId }: { mediaFileId: string }) {
     userPausedRef.current = false;
     const player = playerRef.current;
     const targetMs =
-      player && Number.isFinite(player.currentTime)
-        ? Math.round(player.currentTime * 1000 + timelineOffsetRef.current)
+      player
+        ? Math.round(mediaTime(player) * 1000 + timelineOffsetRef.current)
         : 0;
     const method = startRef.current?.method;
-    if (method === "DIRECT_PLAY") {
+    if (isFileMethod(method)) {
       // The src is the file itself and unchanged — a nonce or src reload is a
       // no-op, so remount the player; the pending seek resumes the position.
       // retryPlayback reuses the session (no /playback/start), which is the
@@ -1829,6 +2076,9 @@ export function WatchPage({ mediaFileId }: { mediaFileId: string }) {
   // user seek, ending in aborted connections) that explains the reported
   // lag/instability across DIRECT_PLAY, REMUX, and TRANSCODE alike.
   const src = useMemo(() => {
+    if (start?.method === "LOCAL") {
+      return localUrls ? { src: localUrls.media, type: "video/mp4" as const } : undefined;
+    }
     if (start?.method === "DIRECT_PLAY") {
       return { src: `/media-files/${mediaFileId}/direct`, type: "video/mp4" as const };
     }
@@ -1849,12 +2099,12 @@ export function WatchPage({ mediaFileId }: { mediaFileId: string }) {
       };
     }
     return undefined;
-  }, [start?.method, start?.streamUrl, start?.playlistUrl, mediaFileId, srcNonce]);
+  }, [start?.method, start?.streamUrl, start?.playlistUrl, mediaFileId, srcNonce, localUrls]);
 
   // Server-side audio switching only makes sense while transcoding; DIRECT_PLAY
   // already has a native audio menu, so we don't double it up.
   const serverAudioMenu =
-    start && start.method !== "DIRECT_PLAY" && audioTracks.length > 1 ? (
+    start && !isFileMethod(start.method) && audioTracks.length > 1 ? (
       <DefaultMenuSection label="Audio">
         <DefaultMenuRadioGroup
           value={String(selectedAudioIndex ?? "")}
@@ -1867,15 +2117,31 @@ export function WatchPage({ mediaFileId }: { mediaFileId: string }) {
       </DefaultMenuSection>
     ) : null;
 
-  const qualityMenu = start ? (
-    <DefaultMenuSection label="Quality">
-      <DefaultMenuRadioGroup
-        value={selectedQuality}
-        options={QUALITY_OPTIONS.map((o) => ({ label: o.label, value: o.label }))}
-        onChange={handleQualityChange}
-      />
-    </DefaultMenuSection>
-  ) : null;
+  // With a download on this device: "Downloaded" plays it, any stream
+  // quality switches back to streaming at the current position. Offline,
+  // there's only the download.
+  const savedOption = saved ? { label: `Downloaded · ${saved.quality === "original" ? "Original" : saved.quality}`, value: "saved" } : null;
+  const qualityMenu =
+    start && (start.method !== "LOCAL" || isOnline()) ? (
+      <DefaultMenuSection label="Quality">
+        <DefaultMenuRadioGroup
+          value={start.method === "LOCAL" ? "saved" : selectedQuality}
+          options={[
+            ...(savedOption ? [savedOption] : []),
+            ...QUALITY_OPTIONS.map((o) => ({ label: o.label, value: o.label })),
+          ]}
+          onChange={(v) => {
+            const toSaved = v === "saved";
+            if (saved && toSaved !== (start.method === "LOCAL")) {
+              // Download ↔ stream: a fresh start at the current media time.
+              switchAtRef.current = Math.round(mediaTime(playerRef.current) * 1000 + timelineOffsetRef.current);
+              if (!toSaved) handleQualityChange(v, { prefOnly: true });
+              setSavedPick({ fileId: mediaFileId, use: toSaved });
+            } else if (!toSaved) handleQualityChange(v);
+          }}
+        />
+      </DefaultMenuSection>
+    ) : null;
 
   return (
     <div className="fixed inset-0 h-screen w-screen overflow-hidden bg-black text-white">
@@ -1937,8 +2203,18 @@ export function WatchPage({ mediaFileId }: { mediaFileId: string }) {
               ref={playerRef}
               className="h-full w-full"
               src={src}
+              // An unfinished REMUX file is served chunked with no Range support,
+              // so nothing is seekable and vidstack would read its length as 0:
+              // no clock, and the browser's start-up seek to 0 "reaches the end"
+              // (replay icon, frozen clock) while the video plays on. Hand it the
+              // real (stream-relative) length instead.
+              duration={
+                start?.method === "REMUX" && absoluteDurationMs > 0
+                  ? Math.max(0, (absoluteDurationMs - timelineOffsetMs) / 1000)
+                  : undefined
+              }
               playsInline
-              title={title ?? "hokago"}
+              title={title ?? (local ? (local.subtitle ? `${local.title} · ${local.subtitle}` : local.title) : "hokago")}
               volume={volume}
               onVolumeChange={handleVolumeChange}
               onProviderChange={handleProviderChange}
@@ -1957,7 +2233,7 @@ export function WatchPage({ mediaFileId }: { mediaFileId: string }) {
               } else if (party.isHost && event.isOriginTrusted) {
                 const player = playerRef.current;
                 if (player) {
-                  party.control("PLAYING", Math.round(player.currentTime * 1000 + timelineOffsetRef.current));
+                  party.control("PLAYING", Math.round(mediaTime(player) * 1000 + timelineOffsetRef.current));
                 }
               }
             }
@@ -1974,39 +2250,22 @@ export function WatchPage({ mediaFileId }: { mediaFileId: string }) {
             // The host's trusted pause drives the room — everyone parks.
             const pplayer = playerRef.current;
             if (pplayer && party.party && party.isHost && event.isOriginTrusted && party.party.state !== "ENDED") {
-              party.control("PAUSED", Math.round(pplayer.currentTime * 1000 + timelineOffsetRef.current));
+              party.control("PAUSED", Math.round(mediaTime(pplayer) * 1000 + timelineOffsetRef.current));
             }
             // Persist position promptly on pause — don't wait for the next
             // 10s tick, in case the tab is throttled or closed soon after.
-            const player = playerRef.current;
-            if (!player || !start?.sessionId) return;
-            api
-              .POST("/playback/{sessionId}/heartbeat", {
-                params: { path: { sessionId: start.sessionId } },
-                body: { positionMs: Math.round(player.currentTime * 1000 + timelineOffsetRef.current) },
-              })
-              .catch(() => {});
+            reportProgress();
           }}
           onEnded={() => {
             // Final heartbeat at end-of-video flips `watched` server-side
             // (playCount++ / watch-day completion) immediately.
+            reportProgress();
             const player = playerRef.current;
-            if (!player || !start?.sessionId) return;
-            api
-              .POST("/playback/{sessionId}/heartbeat", {
-                params: { path: { sessionId: start.sessionId } },
-                body: {
-                  positionMs: Math.round(player.currentTime * 1000 + timelineOffsetRef.current),
-                  durationMs: player.duration
-                    ? Math.round(player.duration * 1000 + timelineOffsetRef.current)
-                    : undefined,
-                },
-              })
-              .catch(() => {});
+            if (!player) return;
             // Host reaching the end parks the room (guests pause at the tail);
             // the party ends when the host navigates away or leaves.
             if (party.party && party.isHost && party.party.state !== "ENDED") {
-              party.control("PAUSED", Math.round(player.currentTime * 1000 + timelineOffsetRef.current));
+              party.control("PAUSED", Math.round(mediaTime(player) * 1000 + timelineOffsetRef.current));
             }
           }}
         >
@@ -2017,7 +2276,9 @@ export function WatchPage({ mediaFileId }: { mediaFileId: string }) {
               <Track
                 key={t.id}
                 id={t.id}
-                src={EMPTY_VTT}
+                // ASS draws through JASSUB over an empty cue track; a download's
+                // SRT/VTT is a real native track.
+                src={localUrls?.vtt[t.id] ?? EMPTY_VTT}
                 kind="subtitles"
                 // Never show the DB row id — a track with neither title nor
                 // language falls back to a positional label instead.
@@ -2033,6 +2294,8 @@ export function WatchPage({ mediaFileId }: { mediaFileId: string }) {
           <DefaultVideoLayout
             icons={defaultLayoutIcons}
             slots={{
+              // vidstack shows Cast wherever the browser supports it; Chromecast is permanently out (CLAUDE.md #12).
+              googleCastButton: null,
               currentTime: (
                 <PlayerTimeClock
                   kind="current"

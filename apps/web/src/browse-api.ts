@@ -1,15 +1,48 @@
 import type { LibrarySummary, MediaCard, MediaItemDetail } from "@hokago/contract/browse";
 import type { HomeResponse, HomeRow, HomeSlide } from "@hokago/contract/home";
 import { api } from "./api-client";
+import { queuedWatch } from "./offline";
 
 export type { LibrarySummary, MediaCard, MediaItemDetail, HomeResponse, HomeRow, HomeSlide };
+
+// ── Last-seen browse data ───────────────────────────────────────────────────
+// Offline, home/libraries/search render exactly as they last did online
+// (tiles of things not on this device grey out). Cache Storage, not
+// localStorage: a big library's item list doesn't fit in 5 MB. Dropped on
+// sign-out (clearAuth).
+
+export const BROWSE_CACHE = "hokago-offline-data";
+
+async function lastGood<T>(key: string, get: () => Promise<{ data?: T }>): Promise<T | undefined> {
+  try {
+    const { data } = await get();
+    if (data !== undefined && "caches" in self) {
+      void caches
+        .open(BROWSE_CACHE)
+        .then((c) => c.put(`/offline-data/${key}`, new Response(JSON.stringify(data))))
+        .catch(() => {});
+    }
+    return data;
+  } catch (err) {
+    // Server unreachable: the last answer it gave, if any.
+    const hit = "caches" in self ? await caches.match(`/offline-data/${key}`, { cacheName: BROWSE_CACHE }).catch(() => undefined) : undefined;
+    if (hit) return (await hit.json()) as T;
+    throw err;
+  }
+}
 // Libraries change only via admin action — one in-flight promise per session
 // is fine, and it keeps TopNav/Home/Library from triple-fetching on mount.
 let librariesPromise: Promise<LibrarySummary[]> | null = null;
 
 export function fetchLibraries(): Promise<LibrarySummary[]> {
   if (!librariesPromise) {
-    librariesPromise = api.GET("/libraries").then(({ data }) => data ?? []);
+    librariesPromise = lastGood("libraries", () => api.GET("/libraries")).then(
+      (data) => data ?? [],
+      (err: unknown) => {
+        librariesPromise = null; // don't pin a failure for the session
+        throw err;
+      },
+    );
   }
   return librariesPromise;
 }
@@ -21,7 +54,7 @@ function fixCreatedAt<T extends { createdAt: string | null }>(item: T): Omit<T, 
 }
 
 export async function fetchLibraryItems(id: string): Promise<MediaCard[]> {
-  const { data } = await api.GET("/libraries/{id}/items", { params: { path: { id } } });
+  const data = await lastGood(`library/${id}`, () => api.GET("/libraries/{id}/items", { params: { path: { id } } }));
   return (data ?? []).map(fixCreatedAt);
 }
 
@@ -32,9 +65,12 @@ let searchIndexPromise: Promise<MediaCard[]> | null = null;
 
 export function fetchSearchIndex(): Promise<MediaCard[]> {
   if (!searchIndexPromise) {
-    searchIndexPromise = fetchLibraries().then((libs) =>
-      Promise.all(libs.map((l) => fetchLibraryItems(l.id))).then((lists) => lists.flat()),
-    );
+    searchIndexPromise = fetchLibraries()
+      .then((libs) => Promise.all(libs.map((l) => fetchLibraryItems(l.id))).then((lists) => lists.flat()))
+      .catch((err: unknown) => {
+        searchIndexPromise = null;
+        throw err;
+      });
   }
   return searchIndexPromise;
 }
@@ -53,7 +89,7 @@ function fixHomeRow(row: ClientHomeRow): HomeRow {
 }
 
 export async function fetchHome(profileId?: string | null): Promise<HomeResponse | null> {
-  const { data } = await api.GET("/home", { params: profileId ? { query: { profileId } } : {} });
+  const data = await lastGood(`home/${profileId ?? ""}`, () => api.GET("/home", { params: profileId ? { query: { profileId } } : {} }));
   if (!data) return null;
   return {
     continueWatching: data.continueWatching,
@@ -90,25 +126,84 @@ export function clearDetailCache(): void {
   detailCache.clear();
 }
 
+const getDetail = (id: string, profileId?: string | null) =>
+  api.GET("/media-items/{id}", { params: { path: { id }, query: profileId ? { profileId } : {} } });
+type RawDetail = NonNullable<Awaited<ReturnType<typeof getDetail>>["data"]>;
+
+function reviveDetail(data: RawDetail): MediaItemDetail {
+  return {
+    ...fixCreatedAt(data),
+    children: data.children.map(fixCreatedAt),
+    episodes: data.episodes.map(fixCreatedAt),
+    movies: data.movies.map(fixCreatedAt),
+    watch: data.watch ? { ...data.watch, lastWatchedAt: data.watch.lastWatchedAt ? new Date(data.watch.lastWatchedAt) : null } : null,
+    collections: data.collections.map((c) => ({
+      ...c,
+      entries: c.entries.map((e) => ({ ...e, item: fixCreatedAt(e.item) })),
+    })),
+  };
+}
+
+// ── Offline snapshots ───────────────────────────────────────────────────────
+// Titles with something downloaded keep their last detail response here, so
+// their pages (and the Downloads view's show groups) open with no server.
+// Refreshed on every successful fetch; dropped when the last download of the
+// title goes (pruneDetailSnapshots).
+
+const SNAPSHOT_KEY = "hokago_offline_details";
+
+function readSnapshots(): Record<string, RawDetail> {
+  try {
+    return JSON.parse(localStorage.getItem(SNAPSHOT_KEY) ?? "{}") as Record<string, RawDetail>;
+  } catch {
+    return {};
+  }
+}
+
+function writeSnapshot(id: string, data: RawDetail | null): void {
+  const map = readSnapshots();
+  if (data) map[id] = data;
+  else delete map[id];
+  try {
+    localStorage.setItem(SNAPSHOT_KEY, JSON.stringify(map));
+  } catch {
+    // storage full — the page just won't open offline
+  }
+}
+
+/** Keep a title's page available offline (called when one of its files is downloaded). */
+export async function keepDetailOffline(id: string, profileId?: string | null): Promise<void> {
+  const { data } = await getDetail(id, profileId).catch(() => ({ data: undefined }));
+  if (data) writeSnapshot(id, data);
+}
+
+export function pruneDetailSnapshots(keep: Set<string>): void {
+  for (const id of Object.keys(readSnapshots())) if (!keep.has(id)) writeSnapshot(id, null);
+}
+
+/** Unsynced offline progress wins over the snapshot's (older) watch state. */
+function withQueuedProgress(d: MediaItemDetail): MediaItemDetail {
+  const patch = <T extends { id: string; positionMs: number; watched: boolean }>(ep: T): T => {
+    const q = queuedWatch(ep.id);
+    return q ? { ...ep, positionMs: q.positionMs, watched: ep.watched || q.watched } : ep;
+  };
+  return { ...d, episodes: d.episodes.map(patch), movies: d.movies.map(patch) };
+}
+
 function fetchMediaItemDetailUncached(id: string, profileId?: string | null): Promise<MediaItemDetail | null> {
-  return api
-    .GET("/media-items/{id}", {
-      params: { path: { id }, query: profileId ? { profileId } : {} },
-    })
-    .then(({ data }) => {
+  return getDetail(id, profileId).then(
+    ({ data }) => {
       if (!data) return null;
-      return {
-        ...fixCreatedAt(data),
-        children: data.children.map(fixCreatedAt),
-        episodes: data.episodes.map(fixCreatedAt),
-        movies: data.movies.map(fixCreatedAt),
-        watch: data.watch ? { ...data.watch, lastWatchedAt: data.watch.lastWatchedAt ? new Date(data.watch.lastWatchedAt) : null } : null,
-        collections: data.collections.map((c) => ({
-          ...c,
-          entries: c.entries.map((e) => ({ ...e, item: fixCreatedAt(e.item) })),
-        })),
-      };
-    });
+      if (id in readSnapshots()) writeSnapshot(id, data);
+      return reviveDetail(data);
+    },
+    (err: unknown) => {
+      // Server unreachable: a downloaded title still opens from its snapshot.
+      const raw = readSnapshots()[id];
+      if (raw) return withQueuedProgress(reviveDetail(raw));
+      throw err;
+    },
+  );
 }
 
 export async function fetchMediaItemDetail(id: string, profileId?: string | null): Promise<MediaItemDetail | null> {

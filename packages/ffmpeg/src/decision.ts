@@ -1,6 +1,6 @@
 import { needsToneMap, type DeviceProfile, type PlaybackCandidateInput } from "./device-profile.js";
 
-/** Mirrors the Prisma PlaybackMethod enum without a dependency on @hokago/db (pure function, no I/O). */
+/** Mirrors the Prisma PlaybackMethod enum without a dependency on @hokago/db (pure function, no I/O) — minus LOCAL, which is a client claim, never a decision. */
 export type PlaybackMethod = "DIRECT_PLAY" | "DIRECT_STREAM" | "REMUX" | "TRANSCODE";
 
 export interface PlaybackDecision {

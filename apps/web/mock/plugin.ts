@@ -4,8 +4,10 @@
 // isn't mocked (no ffmpeg) — that one still needs the real stack.
 import { readFileSync, existsSync, readdirSync } from "node:fs";
 import path from "node:path";
-import type { Plugin } from "vite";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import type { Connect, Logger, Plugin } from "vite";
 import * as fx from "./fixtures";
+import { mockDownloads } from "./downloads";
 
 const b64url = (o: object) => Buffer.from(JSON.stringify(o)).toString("base64url");
 // The client only decodes the payload (exp, isAdmin) — the signature is never checked locally.
@@ -62,7 +64,8 @@ const routes: [method: string, re: RegExp, handler: Handler][] = [
   ["GET", /^\/health$/, () => ({ status: "ok", version: "mock" })],
   ["GET", /^\/setup\/state$/, () => ({ setupRequired: process.env.HOKAGO_MOCK_SETUP === "1" })],
   ["POST", /^\/setup\/complete$/, () => ({ ok: true, ...tokens() })],
-  ["POST", /^\/auth\/(login|device)$/, tokens],
+  ["POST", /^\/auth\/login$/, tokens],
+  ["POST", /^\/auth\/device$/, () => ({ deviceId: "mock-device" })],
   ["POST", /^\/auth\/refresh$/, () => ({ accessToken: jwt() })],
   ["POST", /^\/auth\/logout$/, () => ({ revoked: true })],
   ["GET", /^\/auth\/(sessions|devices)$/, () => []],
@@ -72,10 +75,9 @@ const routes: [method: string, re: RegExp, handler: Handler][] = [
   ["GET", /^\/libraries$/, () => fx.libraries],
   ["GET", /^\/libraries\/([^/]+)\/items$/, (m) => fx.libraryItems[m[1]] ?? []],
   ["GET", /^\/media-items\/([^/]+)$/, (m) => fx.detail(m[1])],
-  ["GET", /^\/media-items\/([^/]+)\/files$/, () => fx.files],
+  ["GET", /^\/media-items\/([^/]+)\/files$/, (m) => fx.files.map((f) => ({ ...f, mediaFileId: fx.detail(m[1])?.mediaFileId ?? `file-${m[1]}` }))],
   ["GET", /^\/watch-history$/, () => []],
   ["POST", /^\/watch-state\//, () => ({ ok: true })],
-  ["GET", /^\/downloads$/, () => []],
   ["GET", /^\/acquire\/providers$/, () => []],
   ["GET", /^\/acquire\/(existing|[^/]+\/downloads)$/, () => []],
   ["GET", /^\/metadata\/search$/, () => []],
@@ -93,45 +95,56 @@ const routes: [method: string, re: RegExp, handler: Handler][] = [
 ];
 
 export function mockApi(apiPaths: string[]): Plugin {
+  const middleware =
+    (logger: Logger): Connect.NextHandleFunction =>
+    (req: IncomingMessage, res: ServerResponse, next: Connect.NextFunction) => {
+      void handle(req, res, next, logger).catch(next);
+    };
+  const handle = async (req: IncomingMessage, res: ServerResponse, next: Connect.NextFunction, logger: Logger) => {
+    const url = new URL(req.url ?? "/", "http://mock");
+    const p = url.pathname;
+    if (!apiPaths.some((prefix) => p === prefix || p.startsWith(`${prefix}/`))) return next();
+    // a page load of an SPA route that shares an API prefix (/downloads) gets the app, not JSON
+    if (req.headers["sec-fetch-mode"] === "navigate") return next();
+    if (await mockDownloads(req, res, p, url.searchParams)) return;
+
+    const send = (status: number, body: string | Buffer, type: string) => {
+      res.statusCode = status;
+      res.setHeader("Content-Type", type);
+      res.end(body);
+    };
+
+    const art = p.match(/^\/artwork\/mock\/(poster|backdrop)\/([^/]+)$/);
+    const pool = art && realArt?.[art[1] as "poster" | "backdrop"];
+    if (art && pool?.length) {
+      const file = pool[hash(art[2]) % pool.length];
+      return send(200, readFileSync(file), file.endsWith(".png") ? "image/png" : "image/jpeg");
+    }
+    if (art) return send(200, artSvg(art[1], art[2]), "image/svg+xml");
+    const font = p.match(/^\/fonts\/([a-z-]+)-(\d+)$/);
+    if (font && existsSync(fontFile(font[1], +font[2]))) return send(200, readFileSync(fontFile(font[1], +font[2])), "font/woff2");
+
+    for (const [method, re, handler] of routes) {
+      const m = p.match(re);
+      if (m && req.method === method) {
+        const body = handler(m, url);
+        if (body == null) return send(404, JSON.stringify({ error: "not found" }), "application/json");
+        return send(200, JSON.stringify(body), "application/json");
+      }
+    }
+    // Mutations no fixture covers succeed as no-ops so buttons don't error out.
+    if (req.method !== "GET") return send(200, "{}", "application/json");
+    logger.warn(`[mock] unmocked ${req.method} ${p}`, { timestamp: true });
+    send(404, JSON.stringify({ error: "not mocked" }), "application/json");
+  };
   return {
     name: "hokago-mock-api",
     configureServer(server) {
-      server.middlewares.use((req, res, next) => {
-        const url = new URL(req.url ?? "/", "http://mock");
-        const p = url.pathname;
-        if (!apiPaths.some((prefix) => p === prefix || p.startsWith(`${prefix}/`))) return next();
-        // a page load of an SPA route that shares an API prefix (/downloads) gets the app, not JSON
-        if (req.headers["sec-fetch-mode"] === "navigate") return next();
-
-        const send = (status: number, body: string | Buffer, type: string) => {
-          res.statusCode = status;
-          res.setHeader("Content-Type", type);
-          res.end(body);
-        };
-
-        const art = p.match(/^\/artwork\/mock\/(poster|backdrop)\/([^/]+)$/);
-        const pool = art && realArt?.[art[1] as "poster" | "backdrop"];
-        if (art && pool?.length) {
-          const file = pool[hash(art[2]) % pool.length];
-          return send(200, readFileSync(file), file.endsWith(".png") ? "image/png" : "image/jpeg");
-        }
-        if (art) return send(200, artSvg(art[1], art[2]), "image/svg+xml");
-        const font = p.match(/^\/fonts\/([a-z-]+)-(\d+)$/);
-        if (font && existsSync(fontFile(font[1], +font[2]))) return send(200, readFileSync(fontFile(font[1], +font[2])), "font/woff2");
-
-        for (const [method, re, handler] of routes) {
-          const m = p.match(re);
-          if (m && req.method === method) {
-            const body = handler(m, url);
-            if (body == null) return send(404, JSON.stringify({ error: "not found" }), "application/json");
-            return send(200, JSON.stringify(body), "application/json");
-          }
-        }
-        // Mutations no fixture covers succeed as no-ops so buttons don't error out.
-        if (req.method !== "GET") return send(200, "{}", "application/json");
-        server.config.logger.warn(`[mock] unmocked ${req.method} ${p}`, { timestamp: true });
-        send(404, JSON.stringify({ error: "not mocked" }), "application/json");
-      });
+      server.middlewares.use(middleware(server.config.logger));
+    },
+    // `HOKAGO_MOCK=1 vite preview` — the production build (service worker included) against the same fixtures.
+    configurePreviewServer(server) {
+      server.middlewares.use(middleware(server.config.logger));
     },
   };
 }

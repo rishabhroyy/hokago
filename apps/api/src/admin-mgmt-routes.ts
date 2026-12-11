@@ -30,7 +30,7 @@ import { CreateInviteBody, InviteResponse, RevokedResponse } from "@hokago/contr
 import { getHwaccel, hwaccelStatus } from "@hokago/ffmpeg/hwaccel";
 import { pruneMissingMedia } from "@hokago/scanner/prune";
 import { resolveShowFolderPath } from "@hokago/scanner/show-folder";
-import { hashPassword, generateOpaqueToken } from "./auth.js";
+import { hashPassword, generateOpaqueToken, revokeScopedSessions } from "./auth.js";
 import type { ZodFastifyInstance } from "./fastify-zod.js";
 import { queueSummaries } from "./admin-routes.js";
 
@@ -390,6 +390,7 @@ export async function registerAdminMgmtRoutes(app: ZodFastifyInstance): Promise<
       if (req.body.disabled !== undefined) data.disabled = req.body.disabled;
       if (req.body.password) data.passwordHash = await hashPassword(req.body.password);
       const updated = await db.account.update({ where: { id: req.params.id }, data });
+      if (req.body.password) await revokeScopedSessions(updated.id);
       return { id: updated.id };
     },
   );

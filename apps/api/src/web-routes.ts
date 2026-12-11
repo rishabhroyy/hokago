@@ -17,9 +17,29 @@ import type { ZodFastifyInstance } from "./fastify-zod.js";
  * old nginx proxy duplicated these headers, here they live next to the code
  * that needs them.
  */
+const SPA_PATHS_SHADOWED_BY_API = new Set(["/downloads"]);
+
+/** A top-level browser navigation, not fetch()/XHR. */
+export function isPageLoad(headers: Record<string, string | string[] | undefined>): boolean {
+  const mode = headers["sec-fetch-mode"];
+  if (typeof mode === "string") return mode === "navigate";
+  const accept = headers.accept;
+  return typeof accept === "string" && accept.startsWith("text/html");
+}
+
 export async function registerWebRoutes(app: ZodFastifyInstance): Promise<void> {
   const webRoot = process.env.HOKAGO_WEB_ROOT;
   if (!webRoot) return;
+
+  // SPA pages whose path is also an exact API route (GET /downloads lists
+  // downloads). A browser *page load* of one gets the app; fetches still get
+  // the API. Without this, reloading the Downloads page shows raw JSON.
+  app.addHook("onRequest", async (req, reply) => {
+    if (req.method !== "GET" || !SPA_PATHS_SHADOWED_BY_API.has(req.url.split("?")[0]!) || !isPageLoad(req.headers)) return;
+    reply.header("Cross-Origin-Opener-Policy", "same-origin");
+    reply.header("Cross-Origin-Embedder-Policy", "require-corp");
+    return reply.sendFile("index.html", webRoot, { maxAge: 0 });
+  });
 
   app.get<{ Params: { "*": string } }>("/*", async (req, reply) => {
     const rel = decodeURIComponent(req.params["*"] ?? "");

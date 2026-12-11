@@ -2,7 +2,8 @@
 
 import { z } from "zod";
 
-export const PlaybackMethod = z.enum(["DIRECT_PLAY", "DIRECT_STREAM", "REMUX", "TRANSCODE"]);
+/** LOCAL: the client plays its own downloaded copy — a session for presence/progress, no stream. */
+export const PlaybackMethod = z.enum(["DIRECT_PLAY", "DIRECT_STREAM", "REMUX", "TRANSCODE", "LOCAL"]);
 
 export const DeviceProfile = z.object({
   supportedContainers: z.array(z.string()),
@@ -25,6 +26,10 @@ export const StartPlaybackBody = z.object({
   deviceProfile: DeviceProfile,
   subtitleTrackId: z.string().optional(),
   audioStreamIndex: z.number().optional(),
+  /** The client already holds a downloaded copy of this file and plays that: record a LOCAL session, stream nothing. */
+  local: z.boolean().optional(),
+  /** Start here (ms) instead of the stored resume point — a client switching between its download and the stream mid-play. */
+  startPositionMs: z.number().int().min(0).optional(),
 });
 export type StartPlaybackBody = z.infer<typeof StartPlaybackBody>;
 
@@ -208,7 +213,7 @@ export type SetWatchedBody = z.infer<typeof SetWatchedBody>;
 
 export const SetWatchedResponse = z.object({ ok: z.boolean(), watched: z.boolean() });
 
-/** One row of offline watch progress a native client replays on reconnect. */
+/** One row of offline watch progress the offline web app replays on reconnect. */
 export const WatchStateSyncEntry = z.object({
   mediaItemId: z.string(),
   positionMs: z.number().int().nonnegative(),

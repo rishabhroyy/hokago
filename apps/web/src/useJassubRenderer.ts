@@ -23,6 +23,12 @@ import jassubModernWasmUrl from "jassub/dist/wasm/jassub-worker-modern.wasm?url"
 
 import type { FontDescriptor, SubtitleTrackInfo } from "@hokago/contract/media-files";
 
+/** A downloaded title's ASS text + packaged fonts, read from OPFS. */
+export interface LocalSubtitleSource {
+  subContent: (trackId: string) => Promise<string | null>;
+  fonts: () => Promise<Uint8Array[]>;
+}
+
 export function useJassubRenderer({
   videoEl,
   subtitleId,
@@ -31,6 +37,7 @@ export function useJassubRenderer({
   fonts,
   timelineOffsetMs,
   onRenderFailed,
+  local,
 }: {
   /** The provider's <video> — null until a player mount delivered one. */
   videoEl: HTMLVideoElement | null;
@@ -43,6 +50,8 @@ export function useJassubRenderer({
   timelineOffsetMs: number;
   /** Fired when a track failed to load/render and the retry also failed. */
   onRenderFailed: () => void;
+  /** Downloaded playback: track text and font bytes come from this device, not the server. */
+  local?: LocalSubtitleSource | null;
 }): void {
   const jassubRef = useRef<JASSUB | null>(null);
   const failedRef = useRef(false);
@@ -55,19 +64,49 @@ export function useJassubRenderer({
     if (!videoEl || !track) return;
     // A fresh attempt gets a fresh retry budget (one auto-retry per track).
     failedRef.current = false;
-    const instance = new JASSUB({
-      video: videoEl,
-      subUrl: `/media-files/${mediaFileId}/subtitle-tracks/${track.id}`,
-      workerUrl: jassubWorkerUrl,
-      wasmUrl: jassubWasmUrl,
-      modernWasmUrl: jassubModernWasmUrl,
-      availableFonts: fontsMap,
-      // ASS cue times are media-absolute; the video clock is timeline-relative
-      // (resume/restart rebase). Without the offset every resumed session's
-      // subs lag by the whole resume position. Read at creation and kept in
-      // lockstep by the offset-sync effect below.
-      timeOffset: timelineOffsetMs / 1000,
-    });
+    let instance = null as JASSUB | null;
+    let cancelled = false;
+    const create = (source: { subUrl: string } | { subContent: string; fonts: Uint8Array[] }) => {
+      instance = new JASSUB({
+        video: videoEl,
+        ...source,
+        workerUrl: jassubWorkerUrl,
+        wasmUrl: jassubWasmUrl,
+        modernWasmUrl: jassubModernWasmUrl,
+        availableFonts: fontsMap,
+        // ASS cue times are media-absolute; the video clock is timeline-relative
+        // (resume/restart rebase). Without the offset every resumed session's
+        // subs lag by the whole resume position. Read at creation and kept in
+        // lockstep by the offset-sync effect below.
+        timeOffset: timelineOffsetMs / 1000,
+      });
+      watch(instance);
+    };
+    if (local) {
+      void Promise.all([local.subContent(track.id), local.fonts()]).then(([text, fonts]) => {
+        if (cancelled) return;
+        if (text) create({ subContent: text, fonts });
+        else onRenderFailed();
+      });
+    } else {
+      create({ subUrl: `/media-files/${mediaFileId}/subtitle-tracks/${track.id}` });
+    }
+    return () => {
+      cancelled = true;
+      if (!instance) return;
+      if (jassubRef.current === instance) jassubRef.current = null;
+      // destroy() awaits `ready` — a rejected ready rejects destroy too, but
+      // the canvas is removed synchronously first (the actual teardown), so
+      // the swallow is the whole fix for that path.
+      instance.destroy().catch(() => {});
+    };
+    // timelineOffsetMs / onRenderFailed deliberately excluded: offset changes
+    // must not recreate the worker (the sync effect below owns it), and the
+    // callback identity would churn the instance on every render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [videoEl, track, mediaFileId, fontsMap, retryNonce, local]);
+
+  function watch(instance: JASSUB) {
     jassubRef.current = instance;
     instance.ready.catch(() => {
       // `ready` resolves when the worker finished fetching the track + wasm;
@@ -82,18 +121,7 @@ export function useJassubRenderer({
       failedRef.current = true;
       setRetryNonce((n) => n + 1);
     });
-    return () => {
-      if (jassubRef.current === instance) jassubRef.current = null;
-      // destroy() awaits `ready` — a rejected ready rejects destroy too, but
-      // the canvas is removed synchronously first (the actual teardown), so
-      // the swallow is the whole fix for that path.
-      instance.destroy().catch(() => {});
-    };
-    // timelineOffsetMs / onRenderFailed deliberately excluded: offset changes
-    // must not recreate the worker (the sync effect below owns it), and the
-    // callback identity would churn the instance on every render.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [videoEl, track, mediaFileId, fontsMap, retryNonce]);
+  }
 
   // Keep JASSUB's offset in lockstep with restarts (seek / audio switch /
   // quality) — the field is read every rendered frame, so mutating the live
@@ -110,12 +138,12 @@ export function useJassubRenderer({
   // ("subs show a scene from minutes ago"). Force a render at the seek target
   // the moment `seeking` fires so cues track where we actually are.
   useEffect(() => {
-    const jassub = jassubRef.current;
-    if (!videoEl || !jassub) return;
+    if (!videoEl) return;
     const forceSeekRender = () => {
-      // The instance can be destroyed/replaced between this effect's setup
-      // and the event (track switch, remount) — render nothing on a corpse.
-      if (jassubRef.current !== jassub || jassub._destroyed) return;
+      // Read at event time: a local track's instance is created async, after
+      // this effect ran; and a destroyed one must render nothing.
+      const jassub = jassubRef.current;
+      if (!jassub || jassub._destroyed) return;
       const last = jassub._lastDemandTime;
       void jassub.manualRender({
         mediaTime: videoEl.currentTime,

@@ -1,82 +1,78 @@
 /**
- * Offline downloads layer.
- *
- * The Discord model holds: when the server is reachable, the SPA is fresh
- * every launch and everything is live. Offline, the shell serves a bundled
- * copy of this SPA, and this module is what makes downloads useful without a
- * server:
- *   - a local manifest of what's saved on this device (metadata captured at
- *     download time — the server's DetailView data),
+ * Offline library bookkeeping (localStorage), next to the bytes in OPFS:
+ *   - a manifest of what's saved in this browser, with the display metadata
+ *     captured at download time (title, poster, episode label…) so the
+ *     offline library renders with no server,
  *   - a watch-progress queue that flushes to /watch-state/sync on reconnect.
  *
- * The manifest lives in localStorage (webview-persistent, origin of the SPA
- * copy the shell serves) and is re-hydrated from the native bridge
- * (downloads.list()) which is the ground truth for what bytes exist on disk.
+ * localStorage and OPFS share an origin and an eviction fate, so the
+ * manifest and the files go together; reconcileOfflineManifest() still
+ * treats OPFS as the truth for which bytes exist.
  */
-import { getNativeBridge, supportsOffline } from "@hokago/native-bridge";
+import { ensureAccessToken } from "./api-client";
+import type { DownloadQuality } from "./download-logic";
+import { listLocal } from "./opfs";
 
-export { supportsOffline };
+export interface OfflineSubtitle {
+  trackId: string;
+  /** OPFS file name inside downloads/<downloadId>/ */
+  file: string;
+  /** Server format tag: ASS / SSA / SRT / VTT / TX3G (TX3G sidecars are SRT text). */
+  format: string;
+  lang: string | null;
+}
 
 export interface OfflineEntry {
   downloadId: string;
   mediaItemId: string;
   mediaFileId: string;
+  /** The profile that downloaded it — offline playback has no /profiles to ask. */
+  profileId: string | null;
   title: string;
   kind: "MOVIE" | "SERIES" | "EPISODE";
-  /** Episode titles/labels (e.g. "Episode 3") for a series download. */
+  /** Episode title/label (e.g. "Episode 3") for a series download. */
   subtitle?: string;
+  /** The show an episode (or show-scoped movie) belongs to — Downloads groups by it. */
+  seriesId?: string;
+  seasonNumber?: number | null;
+  episodeNumber?: number | null;
   posterUrl?: string;
   backdropUrl?: string;
   durationMs: number | null;
-  localPath: string;
   sizeBytes: number;
-  /** Subtitle sidecar local paths (read back via bridge readText for JASSUB). */
-  subtitlePaths: string[];
+  quality: DownloadQuality;
+  /** OPFS file name of the playable media. */
+  mediaFile: string;
+  subtitles: OfflineSubtitle[];
+  /** OPFS file names of the fonts the ASS tracks need (JASSUB offline). */
+  fonts: string[];
+  savedAt: string;
 }
 
 const MANIFEST_KEY = "hokago_offline_library";
 const QUEUE_KEY = "hokago_offline_watch_queue";
-const VIEW_KEY = "hokago_offline_viewed";
 
-// The offline SPA loads from a custom-scheme origin (hokago-spa:// / file://),
-// but the manifest is written while online from the *server* origin —
-// localStorage is origin-scoped, so the offline copy would see an empty
-// manifest. The bridge secure-store mirror is origin-independent (Keychain /
-// Keystore / keyring), so reads prefer it and writes mirror through it.
-function rawRead(key: string): string | null {
-  const bridge = getNativeBridge();
-  if (bridge?.storage) {
-    const v = bridge.storage.get(key);
-    if (v != null) return v;
+function readJson<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : fallback;
+  } catch {
+    return fallback;
   }
-  return localStorage.getItem(key);
-}
-
-function rawWrite(key: string, value: string): void {
-  const bridge = getNativeBridge();
-  if (bridge?.storage) bridge.storage.set(key, value);
-  localStorage.setItem(key, value);
-}
-
-function rawDelete(key: string): void {
-  const bridge = getNativeBridge();
-  if (bridge?.storage) bridge.storage.delete(key);
-  localStorage.removeItem(key);
 }
 
 function readManifest(): Record<string, OfflineEntry> {
-  try {
-    return JSON.parse(rawRead(MANIFEST_KEY) ?? "{}") as Record<string, OfflineEntry>;
-  } catch {
-    return {};
-  }
+  const map = readJson<Record<string, OfflineEntry>>(MANIFEST_KEY, {});
+  // Entries written by the retired native shells (localPath, no mediaFile) can't be played here.
+  for (const id of Object.keys(map)) if (typeof map[id]?.mediaFile !== "string") delete map[id];
+  return map;
 }
 
 function writeManifest(map: Record<string, OfflineEntry>): void {
-  rawWrite(MANIFEST_KEY, JSON.stringify(map));
+  localStorage.setItem(MANIFEST_KEY, JSON.stringify(map));
 }
 
-/** Register a successfully-saved download with its display metadata. */
+/** Register a fully-saved download with its display metadata. */
 export function recordOfflineEntry(entry: OfflineEntry): void {
   const map = readManifest();
   map[entry.downloadId] = entry;
@@ -91,30 +87,62 @@ export function offlineEntry(downloadId: string): OfflineEntry | null {
   return readManifest()[downloadId] ?? null;
 }
 
+/** The saved copy of a file, if this browser has one — the player prefers it over streaming. */
+export function entryForFile(mediaFileId: string): OfflineEntry | null {
+  return Object.values(readManifest()).find((e) => e.mediaFileId === mediaFileId) ?? null;
+}
+
+// ── Artwork for offline ─────────────────────────────────────────────────────
+// Posters/stills of saved titles live in a Cache Storage bucket the service
+// worker falls back to when /artwork can't be reached (sw.js). Same origin,
+// fetched once — never a hotlink.
+
+export const ARTWORK_CACHE = "hokago-artwork";
+
+export function artworkOf(e: Pick<OfflineEntry, "posterUrl" | "backdropUrl">): string[] {
+  return [e.posterUrl, e.backdropUrl].filter((u): u is string => !!u);
+}
+
+export async function cacheArtwork(urls: string[]): Promise<void> {
+  if (!("caches" in self)) return;
+  const cache = await caches.open(ARTWORK_CACHE);
+  await Promise.all(urls.map((u) => cache.add(u).catch(() => {})));
+}
+
+/** Drop cached artwork no saved title references anymore. */
+export async function pruneArtwork(keep: Set<string>): Promise<void> {
+  if (!("caches" in self)) return;
+  const cache = await caches.open(ARTWORK_CACHE);
+  for (const req of await cache.keys()) {
+    if (!keep.has(new URL(req.url).pathname + new URL(req.url).search)) await cache.delete(req);
+  }
+}
+
 export function removeOfflineEntry(downloadId: string): void {
   const map = readManifest();
   delete map[downloadId];
   writeManifest(map);
 }
 
-/**
- * Re-hydrate the manifest from the native bridge's list of files on disk —
- * the truth for what actually exists. The metadata stored at download time is
- * kept; anything the shell no longer has is dropped (e.g. after a reinstall).
- */
+export function clearOfflineEntries(): void {
+  writeManifest({});
+}
+
+/** Drop manifest entries whose files are gone from OPFS (evicted, cleared site data). */
 export async function reconcileOfflineManifest(): Promise<OfflineEntry[]> {
-  const bridge = getNativeBridge();
-  if (!bridge?.downloads?.list) return offlineEntries();
   try {
-    const local = await bridge.downloads.list();
-    const onDisk = new Set(local.map((l) => l.localPath));
+    const onDisk = new Set((await listLocal()).map((l) => l.downloadId));
     const map = readManifest();
+    let changed = false;
     for (const id of Object.keys(map)) {
-      if (!onDisk.has(map[id]!.localPath)) delete map[id];
+      if (!onDisk.has(id)) {
+        delete map[id];
+        changed = true;
+      }
     }
-    writeManifest(map);
+    if (changed) writeManifest(map);
   } catch {
-    // bridge failure — keep what we have
+    // OPFS unreadable — keep what we have
   }
   return offlineEntries();
 }
@@ -129,85 +157,62 @@ export interface OfflineWatchEntry {
   lastWatchedAt: string | null;
 }
 
-function readQueue(): Record<string, OfflineWatchEntry> {
-  try {
-    return JSON.parse(rawRead(QUEUE_KEY) ?? "{}") as Record<string, OfflineWatchEntry>;
-  } catch {
-    return {};
-  }
+type QueuedWatch = OfflineWatchEntry & { profileId: string | null };
+
+function readQueue(): Record<string, QueuedWatch> {
+  return readJson<Record<string, QueuedWatch>>(QUEUE_KEY, {});
 }
 
-function writeQueue(q: Record<string, OfflineWatchEntry>): void {
-  rawWrite(QUEUE_KEY, JSON.stringify(q));
+function writeQueue(q: Record<string, QueuedWatch>): void {
+  localStorage.setItem(QUEUE_KEY, JSON.stringify(q));
+}
+
+/** The not-yet-synced position for an item, if offline playback left one. */
+export function queuedWatch(mediaItemId: string): OfflineWatchEntry | null {
+  return readQueue()[mediaItemId] ?? null;
 }
 
 /** Queue a position change for later sync (offline playback only). */
-export function queueWatchState(entry: OfflineWatchEntry): void {
+export function queueWatchState(entry: OfflineWatchEntry, profileId: string | null): void {
   const q = readQueue();
   const prev = q[entry.mediaItemId];
   if (prev && (prev.lastWatchedAt ?? "") > (entry.lastWatchedAt ?? "")) return; // never regress
-  q[entry.mediaItemId] = entry;
+  q[entry.mediaItemId] = { ...entry, profileId };
   writeQueue(q);
-  markOfflineViewed(entry.mediaItemId);
-}
-
-export function pendingWatchSync(): OfflineWatchEntry[] {
-  return Object.values(readQueue());
-}
-
-/** True when the queued watch state for this item hasn't been synced yet. */
-export function hasPendingWatchSync(mediaItemId: string): boolean {
-  return mediaItemId in readQueue();
 }
 
 /**
- * Flush the queue to /watch-state/sync. Called when connectivity returns;
- * entries are only dropped on a successful response. Needs profileId, which
- * lives in the live session — offline playback reads it from localStorage.
- * Uses the shell's configured server origin (bridge.serverUrl) so the call
- * reaches the real server even when this SPA copy is served from a local
- * custom scheme.
+ * Flush the queue to /watch-state/sync, one call per profile. Called when
+ * connectivity returns; entries are only dropped on a successful response.
+ * Entries queued without a profile use the live session's.
  */
-export async function flushWatchSync(profileId: string): Promise<number> {
-  const entries = pendingWatchSync();
-  if (entries.length === 0) return 0;
-  const bridge = getNativeBridge();
-  const headers: Record<string, string> = {};
-  const token = localStorage.getItem("hokago_access_token");
-  if (token) headers["Authorization"] = `Bearer ${token}`;
-  if (bridge) {
-    const stored = bridge.storage.get("hokago_access_token");
-    if (stored) headers["Authorization"] = `Bearer ${stored}`;
+export async function flushWatchSync(fallbackProfileId: string | null): Promise<number> {
+  const queued = Object.values(readQueue());
+  if (queued.length === 0) return 0;
+  const byProfile = new Map<string, QueuedWatch[]>();
+  for (const e of queued) {
+    const pid = e.profileId ?? fallbackProfileId;
+    if (!pid) continue;
+    byProfile.set(pid, [...(byProfile.get(pid) ?? []), e]);
   }
-  const base = bridge?.serverUrl ? bridge.serverUrl.replace(/\/$/, "") : "";
-  const res = await fetch(`${base}/watch-state/sync`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", ...headers },
-    body: JSON.stringify({ profileId, entries }),
-  });
-  if (!res.ok) throw new Error(`sync failed: ${res.status}`);
-  const q = readQueue();
-  for (const e of entries) delete q[e.mediaItemId];
-  writeQueue(q);
-  return entries.length;
-}
-
-// ── "seen the offline splash" flag ──────────────────────────────────────────
-
-export function hasSeenOfflineHint(): boolean {
-  return localStorage.getItem(VIEW_KEY) === "1";
-}
-export function markOfflineHintSeen(): void {
-  localStorage.setItem(VIEW_KEY, "1");
-}
-
-function markOfflineViewed(mediaItemId: string): void {
-  try {
-    const raw = localStorage.getItem(VIEW_KEY);
-    const set = new Set<string>(raw ? (JSON.parse(raw) as string[]) : []);
-    set.add(mediaItemId);
-    localStorage.setItem(VIEW_KEY, JSON.stringify([...set]));
-  } catch {
-    /* non-fatal */
+  const token = await ensureAccessToken();
+  let synced = 0;
+  for (const [profileId, list] of byProfile) {
+    const entries = list.map(({ profileId: _p, ...e }) => e);
+    const res = await fetch("/watch-state/sync", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      body: JSON.stringify({ profileId, entries }),
+    });
+    // One profile's failure must not block the others. 400/404 (e.g. a profile
+    // queued by another account that signed out) will never succeed: drop
+    // those entries. Anything else (401, 5xx) stays queued for next reconnect.
+    const permanent = res.status === 400 || res.status === 404;
+    if (!res.ok && !permanent) continue;
+    const q = readQueue();
+    for (const e of list) if (q[e.mediaItemId]?.lastWatchedAt === e.lastWatchedAt) delete q[e.mediaItemId];
+    writeQueue(q);
+    if (res.ok) synced += list.length;
   }
+  return synced;
 }

@@ -44,6 +44,10 @@ import {
   PairingStatusResponse,
   CreateInviteBody,
   InviteResponse,
+  JellyfinLoginBody,
+  JellyfinLoginResponse,
+  JellyfinTokenBody,
+  JellyfinTokenResponse,
   ErrorResponse as AuthErrorResponse,
 } from "./auth.js";
 import {
@@ -151,6 +155,17 @@ import {
 } from "./media-files.js";
 import { HomeQuery, HomeResponse } from "./home.js";
 import {
+  CatalogItemsQuery,
+  CatalogItemsResponse,
+  CatalogItemDetail,
+  CatalogItemParams,
+  CatalogItemQuery,
+  CatalogLatestQuery,
+  CatalogResumeQuery,
+  CatalogNextUpQuery,
+  NotFoundError as CatalogNotFoundError,
+} from "./catalog.js";
+import {
   WatchPartyResponse,
   CreatePartyBody,
   JoinPartyBody,
@@ -219,6 +234,46 @@ export function buildOpenApiDocument(): OpenAPIObject {
       200: { description: "OK", ...json(MediaItemFilesResponse) },
       404: { description: "Not found", ...json(BrowseNotFoundError) },
     },
+  });
+
+ // Catalog — paginated listing with per-profile user data
+  registry.registerPath({
+    method: "get",
+    path: "/catalog/items",
+    summary: "Paginated, filterable item listing (parent/library/kinds/ids/search/genre/played filters, sorts)",
+    request: { query: CatalogItemsQuery },
+    responses: { 200: { description: "OK", ...json(CatalogItemsResponse) } },
+  });
+  registry.registerPath({
+    method: "get",
+    path: "/catalog/items/{id}",
+    summary: "One catalog item with its media sources (streams + subtitle tracks)",
+    request: { params: CatalogItemParams, query: CatalogItemQuery },
+    responses: {
+      200: { description: "OK", ...json(CatalogItemDetail) },
+      404: { description: "Not found", ...json(CatalogNotFoundError) },
+    },
+  });
+  registry.registerPath({
+    method: "get",
+    path: "/catalog/latest",
+    summary: "Recently added (episodes collapse into their series)",
+    request: { query: CatalogLatestQuery },
+    responses: { 200: { description: "OK", ...json(CatalogItemsResponse) } },
+  });
+  registry.registerPath({
+    method: "get",
+    path: "/catalog/resume",
+    summary: "In-progress items for a profile, most recent first",
+    request: { query: CatalogResumeQuery },
+    responses: { 200: { description: "OK", ...json(CatalogItemsResponse) } },
+  });
+  registry.registerPath({
+    method: "get",
+    path: "/catalog/next-up",
+    summary: "Next episode per series for a profile",
+    request: { query: CatalogNextUpQuery },
+    responses: { 200: { description: "OK", ...json(CatalogItemsResponse) } },
   });
 
  // Profiles
@@ -417,6 +472,27 @@ export function buildOpenApiDocument(): OpenAPIObject {
       404: { description: "Unknown pairing", ...json(AuthErrorResponse) },
     },
   });
+  registry.registerPath({
+    method: "post",
+    path: "/auth/jellyfin/login",
+    summary: "Jellyfin-layer login: account password → long-lived scoped, profile-bound, revocable token (unauthenticated)",
+    request: { body: json(JellyfinLoginBody) },
+    responses: {
+      200: { description: "OK", ...json(JellyfinLoginResponse) },
+      401: { description: "Invalid credentials", ...json(AuthErrorResponse) },
+      429: { description: "Rate limited", ...json(AuthErrorResponse) },
+    },
+  });
+  registry.registerPath({
+    method: "post",
+    path: "/auth/jellyfin/token",
+    summary: "Exchange a scoped Jellyfin token for a short-lived scoped access JWT (no rotation)",
+    request: { body: json(JellyfinTokenBody) },
+    responses: {
+      200: { description: "OK", ...json(JellyfinTokenResponse) },
+      401: { description: "Token invalid or revoked", ...json(AuthErrorResponse) },
+    },
+  });
 
   registry.registerPath({
     method: "get",
@@ -514,7 +590,7 @@ export function buildOpenApiDocument(): OpenAPIObject {
   registry.registerPath({
     method: "post",
     path: "/watch-state/sync",
-    summary: "Bulk-upsert per-profile playback state — native clients replay offline progress on reconnect",
+    summary: "Bulk-upsert per-profile playback state — the offline web app replays progress on reconnect",
     request: { body: json(WatchStateSyncBody) },
     responses: {
       200: { description: "OK", ...json(WatchStateSyncResponse) },
@@ -863,7 +939,7 @@ export function buildOpenApiDocument(): OpenAPIObject {
     },
   });
 
- // Downloads — offline playback for native clients
+ // Downloads — offline playback in the browser (OPFS)
   registry.registerPath({
     method: "post",
     path: "/downloads",

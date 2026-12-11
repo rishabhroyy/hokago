@@ -41,13 +41,20 @@ non-obvious.
 12. **Chromecast is permanently out.** No public domain is in scope. Don't add hooks for it,
     don't use it as an example anywhere — including the device-profile abstraction.
 13. **`hokago` is always lowercase.** Docs, UI, package names, containers. Everywhere.
-14. **Every playback start creates a `PlaybackSession`, including Direct Play.** This is what
+14. **Every playback start creates a `PlaybackSession`, including Direct Play** — and a
+    browser playing its own download while online (method `LOCAL`). Only fully offline playback
+    has no session (it can't); its progress queues and syncs on reconnect. This is what
     "who's watching now" and watch-party per-participant transcode state are built on — don't
     reintroduce a bare `sessionKey` string in its place.
 15. **`contentProfile` is a default, not a hard wall, for `MediaKind.MOVIE`.** The resolver may
     try the anime provider chain for a movie regardless of its library's profile — cheap,
     evidence-gated, and it's why an anime movie sitting in a general Movies library (a common
     *arr layout) doesn't lose AniList. Series/episode parsing still forks hard on the profile.
+16. **The Jellyfin layer can never hurt the main server.** `apps/jellyfin` is an untrusted API
+    client: no db/queue imports, no config dir or media access. Its `scope: "jellyfin"` tokens are
+    default-deny in `apps/api/src/scope-guard.ts`: only the reads the layer uses, plus exactly four
+    writes (playback start/heartbeat/stop, mark watched). Widening that list is a deliberate decision, never a
+    convenience. Worst case for a Jellyfin problem is a slow Infuse, never bad data.
 
 ---
 
@@ -93,7 +100,7 @@ Rejected, don't relitigate: Go backend, NestJS, s6-overlay single container, Pos
 ## Layout
 
 ```
-apps/api      apps/worker      apps/web
+apps/api      apps/worker      apps/web      apps/jellyfin (Infuse layer, :8096)
 packages/     contract  db  metadata  parser  ffmpeg  fonts
 packages-optional/     ← AGPL/non-commercial, runtime-fetched, never vendored
 infra/docker  (hwaccel = `/dev/dri` mounted unconditionally; NVIDIA `gpus: all` commented)

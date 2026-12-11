@@ -3,6 +3,8 @@ import { argon2id, argon2Verify } from "hash-wasm";
 import fastifyJwt from "@fastify/jwt";
 import { PrismaClient } from "@hokago/db";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
+import { RateLimiter } from "./rate-limit.js";
+import { scopeAllowsRoute, scopeProfileMatches } from "./scope-guard.js";
 
 // Pure-WASM argon2id (hash-wasm), not the native `argon2` package — avoids a
 // node-gyp dependency that would complicate multi-arch Docker builds.
@@ -49,12 +51,20 @@ export interface AccessTokenPayload {
   isAdmin: boolean;
   /** Session row backing this token — lets the guard re-check revocation/disable live. */
   sessionId?: string;
+  /** Restricted session kind (Session.scope) — see scope-guard.ts. Absent = full token. */
+  scope?: string;
+  /** The one profile a scoped token acts as. */
+  profileId?: string;
 }
 
 declare module "fastify" {
   interface FastifyRequest {
     accountId?: string;
     isAdmin?: boolean;
+    /** Set for scoped tokens (e.g. "jellyfin"); undefined for normal sessions. */
+    scope?: string;
+    /** The profile a scoped token is bound to. */
+    scopeProfileId?: string;
   }
 }
 
@@ -111,6 +121,20 @@ export function invalidateSessionLiveness(sessionId: string): void {
   livenessCache.delete(sessionId);
 }
 
+/**
+ * End an account's scoped (Jellyfin) sessions. They never expire on their
+ * own, so every password change (own or admin reset) must call this.
+ */
+export async function revokeScopedSessions(accountId: string): Promise<void> {
+  const scoped = await db.session.findMany({
+    where: { accountId, scope: { not: null }, revokedAt: null },
+    select: { id: true },
+  });
+  if (scoped.length === 0) return;
+  await db.session.updateMany({ where: { id: { in: scoped.map((s) => s.id) } }, data: { revokedAt: new Date() } });
+  for (const s of scoped) invalidateSessionLiveness(s.id);
+}
+
 // JWT signing secret resolution, immich-style: env wins when set, otherwise
 // a random secret is generated and persisted in server_settings on first
 // boot (read back on every later boot). This is what lets a drop-in install
@@ -160,6 +184,40 @@ export async function resolveJwtSecret(
   return secret;
 }
 
+// Scoped (Jellyfin-layer) requests get their own, lower request budget per
+// session — a misbehaving or hostile layer can at worst slow itself down,
+// never starve normal web users (who never touch this limiter).
+const scopedLimiter = new RateLimiter(60_000, Number(process.env.HOKAGO_JELLYFIN_RATE_LIMIT ?? 1200));
+
+// One verification per request: the scope guard hook and `authenticate` both
+// need the token payload, so resolve it once and memoize it on the request.
+const resolvedPayload = new WeakMap<FastifyRequest, AccessTokenPayload | null>();
+
+async function resolvePayload(app: FastifyInstance, req: FastifyRequest): Promise<AccessTokenPayload | null> {
+  if (resolvedPayload.has(req)) return resolvedPayload.get(req)!;
+  // jwtVerify reads the Authorization header; the cookie token verifies
+  // via the same secret. Try the header first (fetch client), fall back
+  // to the cookie (media elements).
+  let payload: AccessTokenPayload | null = null;
+  try {
+    if (req.headers.authorization) payload = await req.jwtVerify<AccessTokenPayload>();
+  } catch {
+    // Header auth failed (missing/expired) — try the media cookie next.
+  }
+  if (!payload) {
+    const token = cookieToken(req);
+    if (token) {
+      try {
+        payload = app.jwt.verify<AccessTokenPayload>(token);
+      } catch {
+        payload = null;
+      }
+    }
+  }
+  resolvedPayload.set(req, payload);
+  return payload;
+}
+
 export async function registerAuth(app: FastifyInstance): Promise<void> {
   const secret = await resolveJwtSecret(app, db);
   await app.register(fastifyJwt, {
@@ -167,19 +225,37 @@ export async function registerAuth(app: FastifyInstance): Promise<void> {
     sign: { expiresIn: ACCESS_TOKEN_TTL },
   });
 
+  // Scope guard: runs for EVERY route (authenticated or not) before any
+  // route-level preHandler. A scoped token reaching a route outside its
+  // allowlist is refused here, so a future route — even one doing its own
+  // auth — is default-denied for scoped tokens. WS routes authenticate via
+  // ?token=, so that is checked too. Body/query are parsed by now (preHandler
+  // runs after validation), which is what lets the profile binding inspect them.
+  app.addHook("preHandler", async (req, reply) => {
+    let payload = await resolvePayload(app, req);
+    const wsToken = (req.query as { token?: unknown } | undefined)?.token;
+    if (!payload?.scope && typeof wsToken === "string") {
+      try {
+        payload = app.jwt.verify<AccessTokenPayload>(wsToken);
+      } catch {
+        payload = null;
+      }
+    }
+    if (!payload?.scope) return;
+    if (!scopeAllowsRoute(payload.scope, req.method, req.routeOptions.url)) {
+      return reply.code(403).send({ error: "not permitted for this token" });
+    }
+    if (!payload.profileId || !scopeProfileMatches(payload.profileId, req)) {
+      return reply.code(403).send({ error: "not permitted for this profile" });
+    }
+    if (!scopedLimiter.hit(payload.sessionId ?? payload.accountId)) {
+      return reply.code(429).send({ error: "too many requests" });
+    }
+  });
+
   app.decorate("authenticate", async (req: FastifyRequest, reply: FastifyReply) => {
     try {
-      // jwtVerify reads the Authorization header; the cookie token verifies
-      // via the same secret. Try the header first (fetch client), fall back
-      // to the cookie (media elements).
-      let payload: AccessTokenPayload | null = null;
-      try {
-        payload = await req.jwtVerify<AccessTokenPayload>();
-      } catch {
-        // Header auth failed (missing/expired) — try the media cookie next.
-        const token = cookieToken(req);
-        if (token) payload = app.jwt.verify<AccessTokenPayload>(token);
-      }
+      const payload = await resolvePayload(app, req);
       if (!payload) throw new Error("no valid token");
       // Re-check the session+account live state carried by the token. Tokens
       // minted before sessionId existed (rolling deploys, old sessions) skip
@@ -189,7 +265,14 @@ export async function registerAuth(app: FastifyInstance): Promise<void> {
         return;
       }
       req.accountId = payload.accountId;
-      req.isAdmin = payload.isAdmin;
+      // A scoped token is never admin, whatever the account is.
+      req.isAdmin = payload.scope ? false : payload.isAdmin;
+      if (payload.scope) {
+        // A scoped token without a live session behind it is never honored.
+        if (!payload.sessionId || !payload.profileId) throw new Error("malformed scoped token");
+        req.scope = payload.scope;
+        req.scopeProfileId = payload.profileId;
+      }
     } catch {
       reply.code(401).send({ error: "unauthorized" });
     }

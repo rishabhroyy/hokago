@@ -105,7 +105,7 @@ function OfflineBanner() {
       className="fixed bottom-[calc(var(--hokago-safe-bottom)+1rem)] left-1/2 z-40 flex -translate-x-1/2 items-center gap-2 whitespace-nowrap rounded-full border border-line bg-card/90 px-4 py-2.5 text-small font-semibold text-ink-2 shadow-panel backdrop-blur-md transition-colors hover:text-ink"
     >
       <Icon name="wifi-off" className="h-3.5 w-3.5 text-wii-deep" />
-      Offline · showing what's on this device
+      Offline
     </button>
   );
 }

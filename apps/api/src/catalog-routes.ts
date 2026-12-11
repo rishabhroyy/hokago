@@ -236,14 +236,50 @@ function buildCatalogWhere(q: {
   }
   if (q.genre) and.push({ genres: { has: q.genre } });
   if (q.filter && q.profileId) {
-    const profileId = q.profileId;
-    if (q.filter === "played") and.push({ playbackStates: { some: { profileId, watched: true } } });
-    if (q.filter === "unplayed") and.push({ playbackStates: { none: { profileId, watched: true } } });
-    if (q.filter === "resumable") {
-      and.push({ playbackStates: { some: { profileId, watched: false, positionMs: { gt: 0 } } } });
-    }
+    if (q.filter === "played") and.push(playedWhere(q.profileId));
+    if (q.filter === "unplayed") and.push({ NOT: playedWhere(q.profileId) });
+    if (q.filter === "resumable") and.push(resumableWhere(q.profileId));
   }
   return { AND: and };
+}
+
+// Played/resumable filters must agree with loadUserData's rollup: a SERIES or
+// SEASON with episodes is played iff every episode below it is watched (its
+// own row only counts when it has no episodes); leaves use their own row.
+const CONTAINER_KINDS: Kind[] = ["SERIES", "SEASON"];
+
+/** Episodes directly below an item or one level further (series → season → episode). */
+function episodeBelow(ep: Prisma.MediaItemWhereInput): Prisma.MediaItemWhereInput {
+  return {
+    OR: [
+      { children: { some: { kind: "EPISODE", ...ep } } },
+      { children: { some: { children: { some: { kind: "EPISODE", ...ep } } } } },
+    ],
+  };
+}
+
+function playedWhere(profileId: string): Prisma.MediaItemWhereInput {
+  const ownWatched: Prisma.MediaItemWhereInput = { playbackStates: { some: { profileId, watched: true } } };
+  return {
+    OR: [
+      { kind: { notIn: CONTAINER_KINDS }, ...ownWatched },
+      {
+        kind: { in: CONTAINER_KINDS },
+        AND: [episodeBelow({}), { NOT: episodeBelow({ playbackStates: { none: { profileId, watched: true } } }) }],
+      },
+      { kind: { in: CONTAINER_KINDS }, NOT: episodeBelow({}), ...ownWatched },
+    ],
+  };
+}
+
+function resumableWhere(profileId: string): Prisma.MediaItemWhereInput {
+  const inProgress = { playbackStates: { some: { profileId, watched: false, positionMs: { gt: 0 } } } };
+  return {
+    OR: [
+      { kind: { notIn: CONTAINER_KINDS }, ...inProgress },
+      { kind: { in: CONTAINER_KINDS }, ...episodeBelow(inProgress) },
+    ],
+  };
 }
 
 function toSource(f: ItemFile, i: number): CatalogMediaSource {

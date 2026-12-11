@@ -121,6 +121,20 @@ export function invalidateSessionLiveness(sessionId: string): void {
   livenessCache.delete(sessionId);
 }
 
+/**
+ * End an account's scoped (Jellyfin) sessions. They never expire on their
+ * own, so every password change (own or admin reset) must call this.
+ */
+export async function revokeScopedSessions(accountId: string): Promise<void> {
+  const scoped = await db.session.findMany({
+    where: { accountId, scope: { not: null }, revokedAt: null },
+    select: { id: true },
+  });
+  if (scoped.length === 0) return;
+  await db.session.updateMany({ where: { id: { in: scoped.map((s) => s.id) } }, data: { revokedAt: new Date() } });
+  for (const s of scoped) invalidateSessionLiveness(s.id);
+}
+
 // JWT signing secret resolution, immich-style: env wins when set, otherwise
 // a random secret is generated and persisted in server_settings on first
 // boot (read back on every later boot). This is what lets a drop-in install

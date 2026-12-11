@@ -86,9 +86,10 @@ async function navigate(request) {
       fetch(request),
       new Promise((_, reject) => setTimeout(() => reject(new Error("timeout")), NAV_TIMEOUT_MS)),
     ]);
-    // Non-2xx = an API route answering a page load (401 JSON for /downloads)
-    // or a reverse proxy's 502 while hokago is down — the shell beats both.
-    if (res.ok) return res;
+    // Only a 2xx HTML document is a page. Anything else (an API route that
+    // shares a page's path, like /downloads, or a proxy's 502 while hokago
+    // is down) gets the cached shell instead.
+    if (res.ok && (res.headers.get("content-type") ?? "").includes("text/html")) return res;
     // A navigation redirect (e.g. SSO/forward-auth bouncing to its login
     // page) arrives as an opaqueredirect: hand it back so the browser follows
     // it. Swapping in the cached shell would trap the user in a dead app.

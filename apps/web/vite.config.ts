@@ -92,6 +92,12 @@ export default defineConfig({
       ? undefined
       : {
           ...Object.fromEntries(API_PATHS.map((p) => [p, { target: API_ORIGIN, changeOrigin: true }])),
+          // /downloads is both a page and an API route: page loads get the app.
+          "/downloads": {
+            target: API_ORIGIN,
+            changeOrigin: true,
+            bypass: (req) => (req.headers["sec-fetch-mode"] === "navigate" ? "/index.html" : undefined),
+          },
           "/ws": { target: API_ORIGIN.replace("http", "ws"), ws: true, changeOrigin: true },
         },
   },

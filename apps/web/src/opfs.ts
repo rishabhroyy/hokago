@@ -119,10 +119,14 @@ async function downloadsDir(): Promise<IterableDir | null> {
   }
 }
 
-/** Every download directory in OPFS with the bytes it holds (partials included). */
+/**
+ * Every download directory in OPFS with the bytes it holds (partials included).
+ * Throws when OPFS can't be opened: an empty list would read as "every
+ * download is gone" and reconciliation would delete the user's files.
+ */
 export async function listLocal(): Promise<{ downloadId: string; bytes: number }[]> {
   const dir = await downloadsDir();
-  if (!dir) return [];
+  if (!dir) throw new Error("OPFS unavailable");
   const out: { downloadId: string; bytes: number }[] = [];
   for await (const [name, handle] of dir.entries()) {
     if (handle.kind !== "directory") continue;

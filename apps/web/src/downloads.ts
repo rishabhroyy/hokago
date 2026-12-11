@@ -265,7 +265,7 @@ async function runJob(meta: EntryMeta): Promise<void> {
   // Storage guard: what's still missing vs what the browser says is free.
   const expected = manifest.media?.sizeBytes ?? null;
   if (expected !== null) {
-    const onDisk = (await listLocal()).find((l) => l.downloadId === id)?.bytes ?? 0;
+    const onDisk = (await listLocal().catch(() => [])).find((l) => l.downloadId === id)?.bytes ?? 0;
     const shortfall = quotaShortfall(Math.max(0, expected - onDisk), await storageEstimate());
     if (!running.has(id)) return;
     if (shortfall) return fail(quotaMessage(shortfall));
@@ -407,7 +407,10 @@ export async function reconcileDownloads(serverIds: Set<string> | null): Promise
       }
     }
   }
-  for (const { downloadId } of await listLocal()) {
+  // OPFS unreadable right now → skip cleanup rather than guess.
+  const local = await listLocal().catch(() => null);
+  if (!local) return;
+  for (const { downloadId } of local) {
     if (!saved.has(downloadId) && !(downloadId in pending) && !running.has(downloadId)) await removeFiles(downloadId);
   }
 }

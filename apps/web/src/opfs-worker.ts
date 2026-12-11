@@ -149,7 +149,7 @@ async function fetchFile(
 
       const act = range === "whole"
         ? res.ok ? ({ action: "restart" } as const) : interpretRangeResponse(res.status, null, 0)
-        : interpretRangeResponse(res.status, res.headers.get("Content-Range"), written);
+        : interpretRangeResponse(res.status, res.headers.get("Content-Range"), written, spec.expectedSize);
 
       if (act.action === "auth") {
         await res.body?.cancel().catch(() => {});
@@ -171,10 +171,23 @@ async function fetchFile(
         total = written;
         break;
       }
+      if (act.action === "discard") {
+        await res.body?.cancel().catch(() => {});
+        await h.truncate(0);
+        written = 0;
+        total = spec.expectedSize;
+        onBytes(0);
+        if (++attempt > MAX_RETRIES) throw new StopError("the file keeps changing on the server — try again later", "other");
+        continue;
+      }
       if (!res.body) throw new StopError("empty response from the server", "other");
 
-      const from = act.action === "restart" ? 0 : written;
-      if (act.action === "restart") {
+      const from = act.action === "restart" || act.action === "rewind" ? 0 : written;
+      if (act.action === "rewind") {
+        await h.truncate(0);
+        written = 0;
+        total = act.total ?? total;
+      } else if (act.action === "restart") {
         await h.truncate(0);
         written = 0;
         const len = Number(res.headers.get("Content-Length"));

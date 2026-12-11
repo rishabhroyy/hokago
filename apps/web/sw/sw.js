@@ -89,6 +89,10 @@ async function navigate(request) {
     // Non-2xx = an API route answering a page load (401 JSON for /downloads)
     // or a reverse proxy's 502 while hokago is down — the shell beats both.
     if (res.ok) return res;
+    // A navigation redirect (e.g. SSO/forward-auth bouncing to its login
+    // page) arrives as an opaqueredirect: hand it back so the browser follows
+    // it. Swapping in the cached shell would trap the user in a dead app.
+    if (res.type === "opaqueredirect") return res;
   } catch {
     // offline / server unreachable
   }

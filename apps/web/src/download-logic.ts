@@ -30,26 +30,37 @@ export function nextRange(written: number, total: number | null, chunk = CHUNK_B
 export type RangeAction =
   /** Body continues the file exactly at `written` — write it at that offset. */
   | { action: "append"; total: number | null }
-  /** Body is the whole file (server ignored Range) or doesn't line up — truncate to 0 and write it from the start. */
+  /** Body is the whole file (a 200: the server ignored Range) — truncate to 0 and write it from the start. */
   | { action: "restart" }
-  /** Nothing more to fetch (416 past the end of a file we already hold). */
+  /** A 206 for the file's start, not our offset — truncate and keep fetching ranges from this chunk on. */
+  | { action: "rewind"; total: number | null }
+  /** The partial on disk can't be trusted (size disagrees with the server) — delete it and start over. */
+  | { action: "discard" }
+  /** Nothing more to fetch (416 past the end of a file we already hold, at the expected size). */
   | { action: "complete" }
   /** Token expired/revoked — get a fresh one and retry the same range. */
   | { action: "auth" }
   | { action: "error"; message: string; retryable: boolean };
 
 /** What a ranged response means for a partial file holding `written` bytes. */
-export function interpretRangeResponse(status: number, contentRange: string | null, written: number): RangeAction {
+export function interpretRangeResponse(
+  status: number,
+  contentRange: string | null,
+  written: number,
+  expectedSize: number | null = null,
+): RangeAction {
   if (status === 206) {
     const cr = parseContentRange(contentRange);
-    if (!cr || cr.start !== written) return { action: "restart" };
-    return { action: "append", total: cr.total };
+    if (cr && cr.start === written) return { action: "append", total: cr.total };
+    if (cr && cr.start === 0) return { action: "rewind", total: cr.total };
+    // Some other chunk (a confused cache/proxy): never write it as the file.
+    return { action: "error", message: "the server sent the wrong part of the file", retryable: true };
   }
   if (status === 200) return { action: "restart" };
   if (status === 416) {
-    // Asked past the end. If we already hold bytes, the file is done; the
-    // caller verifies the size against the expected total before trusting it.
-    return written > 0 ? { action: "complete" } : { action: "error", message: "the server has no bytes for this file", retryable: false };
+    if (written === 0) return { action: "error", message: "the server has no bytes for this file", retryable: false };
+    // Asked past the end: done only if what we hold is the size we expect.
+    return expectedSize === null || written === expectedSize ? { action: "complete" } : { action: "discard" };
   }
   if (status === 401) return { action: "auth" };
   if (status === 404) return { action: "error", message: "the download is gone from the server", retryable: false };

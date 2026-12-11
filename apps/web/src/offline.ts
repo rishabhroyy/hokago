@@ -164,11 +164,15 @@ export async function flushWatchSync(fallbackProfileId: string | null): Promise<
       headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
       body: JSON.stringify({ profileId, entries }),
     });
-    if (!res.ok) throw new Error(`sync failed: ${res.status}`);
+    // One profile's failure must not block the others. 400/404 (e.g. a profile
+    // queued by another account that signed out) will never succeed: drop
+    // those entries. Anything else (401, 5xx) stays queued for next reconnect.
+    const permanent = res.status === 400 || res.status === 404;
+    if (!res.ok && !permanent) continue;
     const q = readQueue();
     for (const e of list) if (q[e.mediaItemId]?.lastWatchedAt === e.lastWatchedAt) delete q[e.mediaItemId];
     writeQueue(q);
-    synced += list.length;
+    if (res.ok) synced += list.length;
   }
   return synced;
 }

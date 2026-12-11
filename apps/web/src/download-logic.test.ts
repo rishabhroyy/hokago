@@ -30,10 +30,11 @@ test("nextRange resumes from what's on disk and clamps to the total", () => {
   assert.equal(nextRange(7000, 6000), null);
 });
 
-test("interpretRangeResponse: 206 aligned appends, misaligned restarts", () => {
+test("interpretRangeResponse: 206 aligned appends, from-zero rewinds, other chunks never land", () => {
   assert.deepEqual(interpretRangeResponse(206, "bytes 500-999/2000", 500), { action: "append", total: 2000 });
-  assert.deepEqual(interpretRangeResponse(206, "bytes 0-999/2000", 500), { action: "restart" });
-  assert.deepEqual(interpretRangeResponse(206, null, 500), { action: "restart" });
+  assert.deepEqual(interpretRangeResponse(206, "bytes 0-999/2000", 500), { action: "rewind", total: 2000 });
+  assert.equal(interpretRangeResponse(206, "bytes 1000-1999/2000", 500).action, "error");
+  assert.equal(interpretRangeResponse(206, null, 500).action, "error");
 });
 
 test("interpretRangeResponse: server ignoring Range means a full-body restart", () => {
@@ -42,6 +43,8 @@ test("interpretRangeResponse: server ignoring Range means a full-body restart", 
 
 test("interpretRangeResponse: 416 is done only if we hold bytes", () => {
   assert.deepEqual(interpretRangeResponse(416, "bytes */2000", 2000), { action: "complete" });
+  assert.deepEqual(interpretRangeResponse(416, "bytes */2000", 2000, 2000), { action: "complete" });
+  assert.deepEqual(interpretRangeResponse(416, "bytes */1500", 2000, 1500), { action: "discard" }, "size mismatch: never a finished download");
   assert.equal(interpretRangeResponse(416, null, 0).action, "error");
 });
 

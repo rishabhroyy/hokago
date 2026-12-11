@@ -83,7 +83,7 @@ function Chrome() {
     <>
       {route.view !== "admin" && route.view !== "player" && <Backdrop />}
       {route.view !== "admin" && !signedOut && <TopNav />}
-      {!online && !["downloads", "player", "admin"].includes(route.view) && <OfflineBanner />}
+      {!online && route.view !== "player" && route.view !== "admin" && <OfflineBanner />}
       {justReconnected && route.view !== "admin" && (
         <div className="pointer-events-none fixed inset-x-0 bottom-[calc(var(--hokago-safe-bottom)+1.5rem)] z-50 flex justify-center">
           <div className="pointer-events-auto rounded-full border border-emerald-500/40 bg-emerald-500/90 px-5 py-2.5 text-meta font-bold text-white shadow-panel backdrop-blur">

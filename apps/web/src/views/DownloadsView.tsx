@@ -476,12 +476,6 @@ export function DownloadsView({ seriesId = null }: { seriesId?: string | null })
     <div className="mx-auto min-h-screen max-w-[900px] px-6 pb-24 pt-28">
       <div className="mb-8 flex flex-col gap-1.5">
         <h1 className="font-display text-title font-bold">Downloads</h1>
-        {!online && (
-          <p className="flex items-center gap-2 text-meta font-semibold text-ink-2">
-            <Icon name="wifi-off" className="h-4 w-4 text-wii-deep" />
-            You're offline. Everything here still plays.
-          </p>
-        )}
         <div className="mt-2">
           <StorageLine refresh={tick} />
         </div>

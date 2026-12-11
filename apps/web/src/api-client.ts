@@ -148,6 +148,15 @@ async function refreshAccessToken(): Promise<string | null> {
 }
 
 /**
+ * A fresh token regardless of the cached one's remaining life — for a caller
+ * that just got a 401 with a token that looked valid (the OPFS download
+ * worker). Null when the session can't be refreshed.
+ */
+export function forceRefreshAccessToken(): Promise<string | null> {
+  return refreshAccessToken();
+}
+
+/**
  * The token to send: the cached one when it's still got legs, otherwise a
  * silent refresh. This is what makes sessions survive the 15-minute access
  * token TTL — the refresh token (30 days, sliding) does the rest.

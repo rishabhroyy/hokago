@@ -1058,6 +1058,9 @@ export async function registerPlaybackRoutes(app: ZodFastifyInstance): Promise<v
     },
     async (req, reply) => {
     const { profileId, mediaItemId, mediaFileId, deviceProfile, subtitleTrackId, audioStreamIndex } = req.body;
+    if ((await db.profile.count({ where: { id: profileId, accountId: req.accountId } })) === 0) {
+      return reply.code(404).send({ error: "profile not found" });
+    }
 
     // Scoped (Jellyfin-layer) tokens: the client (Infuse) decodes everything
     // itself, so the session is always DIRECT_PLAY — no decision engine, no

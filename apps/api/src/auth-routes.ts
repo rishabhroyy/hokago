@@ -439,6 +439,16 @@ export async function registerAuthRoutes(app: ZodFastifyInstance): Promise<void>
       if (!valid) return reply.code(401).send({ error: "current password is incorrect" });
       const passwordHash = await hashPassword(req.body.newPassword);
       await db.account.update({ where: { id: account.id }, data: { passwordHash } });
+      // Scoped (Jellyfin) sessions never expire, so a password change is the
+      // natural moment to end them: Infuse re-prompts for the new password.
+      const scoped = await db.session.findMany({
+        where: { accountId: account.id, scope: { not: null }, revokedAt: null },
+        select: { id: true },
+      });
+      if (scoped.length > 0) {
+        await db.session.updateMany({ where: { id: { in: scoped.map((s) => s.id) } }, data: { revokedAt: new Date() } });
+        for (const s of scoped) invalidateSessionLiveness(s.id);
+      }
       return { changed: true };
     },
   );

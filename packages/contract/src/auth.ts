@@ -181,7 +181,7 @@ export const JellyfinLoginBody = z.object({
   username: z.string().min(1).max(200),
   password: z.string(),
   /** Jellyfin client DeviceId — stable per install; becomes a Device row. */
-  deviceId: z.string().max(200).optional(),
+  deviceId: z.string().min(1).max(200),
   /** Jellyfin client Device name, e.g. "Apple TV". */
   deviceName: z.string().max(200).optional(),
   /** Jellyfin client name, e.g. "Infuse". */

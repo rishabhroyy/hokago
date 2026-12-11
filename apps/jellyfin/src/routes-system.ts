@@ -18,6 +18,28 @@ function publicInfo(req: FastifyRequest) {
   };
 }
 
+// Per-client-IP login limiter. Without HOKAGO_JELLYFIN_SECRET every relayed
+// login shares the layer's IP bucket at the API, so one attacker could lock
+// out all Infuse logins; filtering here (where the real client IP is known)
+// stops a single source long before that bucket fills.
+// ponytail: in-memory sliding window, resets on restart — a tripwire, not a quota.
+const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const loginHits = new Map<string, number[]>();
+function loginAllowed(ip: string): boolean {
+  const now = Date.now();
+  const hits = (loginHits.get(ip) ?? []).filter((t) => now - t < LOGIN_WINDOW_MS);
+  if (hits.length >= config.loginRateLimit) {
+    loginHits.set(ip, hits);
+    return false;
+  }
+  hits.push(now);
+  loginHits.set(ip, hits);
+  if (loginHits.size > 10_000) {
+    for (const [k, v] of loginHits) if (v.every((t) => now - t >= LOGIN_WINDOW_MS)) loginHits.delete(k);
+  }
+  return true;
+}
+
 export function registerSystemRoutes(app: FastifyInstance): void {
   app.get("/", async (_req, reply) => reply.type("text/plain").send("hokago (Jellyfin-compatible API for Infuse)"));
 
@@ -64,10 +86,14 @@ export function registerSystemRoutes(app: FastifyInstance): void {
     const password = body.Pw ?? body.Password ?? "";
     if (!username) throw new HttpError(400, "username required");
     const auth = clientAuth(req);
+    // Every Jellyfin client sends a DeviceId; it's what lets a re-login replace
+    // the old token instead of piling up never-expiring sessions.
+    if (!auth.deviceId) throw new HttpError(400, "DeviceId required");
+    if (!loginAllowed(realClientIp(req))) throw new HttpError(429, "too many login attempts");
     const res = await login({
       username,
       password,
-      ...(auth.deviceId ? { deviceId: auth.deviceId.slice(0, 200) } : {}),
+      deviceId: auth.deviceId.slice(0, 200),
       ...(auth.device ? { deviceName: auth.device.slice(0, 200) } : {}),
       ...(auth.client ? { client: auth.client.slice(0, 100) } : {}),
       clientIp: realClientIp(req),

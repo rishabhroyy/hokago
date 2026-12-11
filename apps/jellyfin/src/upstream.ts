@@ -103,14 +103,6 @@ export async function resolveUser(token: string): Promise<UserContext> {
   return ctx;
 }
 
-/** Most recently resolved live token, if any — for public lookups (untagged image requests). */
-export function anyKnownToken(): string | undefined {
-  let last: string | undefined;
-  const now = Date.now();
-  for (const [token, v] of contexts) if (v.expires > now) last = token;
-  return last;
-}
-
 /** Forget a token's cached JWT (after a 401 from the API — revoked, or a stale JWT). */
 export function dropUser(token: string): void {
   contexts.delete(token);
@@ -162,7 +154,7 @@ export function cacheSize(): number {
 export async function login(body: {
   username: string;
   password: string;
-  deviceId?: string;
+  deviceId: string;
   deviceName?: string;
   client?: string;
   clientIp: string;

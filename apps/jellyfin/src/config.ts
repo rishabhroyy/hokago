@@ -36,6 +36,8 @@ export const config = {
   /** Upper bound on items in one Items response, whatever Limit the client asks for. */
   maxPageSize: int("HOKAGO_JELLYFIN_MAX_PAGE", 1000),
   /** Upstream API call timeout (JSON calls; streams are not timed out). */
+  /** Login attempts per client IP per 15 min, checked here before the API's own limiters. */
+  loginRateLimit: int("HOKAGO_JELLYFIN_LOGIN_RATE_LIMIT", 10),
   upstreamTimeoutMs: int("HOKAGO_JELLYFIN_UPSTREAM_TIMEOUT_MS", 15_000),
   version: process.env.HOKAGO_VERSION || "dev",
 };

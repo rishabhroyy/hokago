@@ -5,8 +5,7 @@
  * compatibility layer (apps/jellyfin), which the API treats as untrusted.
  * Enforcement is by HTTP method + *route pattern* (Fastify's
  * `routeOptions.url`, e.g. "/playback/:sessionId/heartbeat"), so a route
- * added in the future is denied for writes until it is explicitly listed
- * here — this is an allowlist, never a denylist.
+ * added in the future is denied until it is explicitly listed here — this is an allowlist, never a denylist.
  */
 
 export const JELLYFIN_SCOPE = "jellyfin";
@@ -22,18 +21,22 @@ const JELLYFIN_WRITES: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * Read surfaces a scoped token never gets even though they're GETs: admin
- * (any), the live WebSocket channels, the acquire/download pipeline and the
- * provider-search/proxy routes (they fan out to the internet on demand).
+ * The complete set of reads a jellyfin-scoped token may make: exactly what
+ * apps/jellyfin calls. Allowlisted like writes, so sibling profiles, the
+ * account's sessions/devices, parties, admin, etc. stay out of reach and a
+ * route added later is denied until listed here.
  */
-const JELLYFIN_DENIED_READ_PREFIXES = [
-  "/admin",
-  "/ws/",
-  "/acquire",
-  "/downloads",
-  "/metadata/",
-  "/setup",
-];
+const JELLYFIN_READS: ReadonlySet<string> = new Set([
+  "/libraries",
+  "/catalog/items",
+  "/catalog/items/:id",
+  "/catalog/latest",
+  "/catalog/resume",
+  "/catalog/next-up",
+  "/media-files/:id/direct",
+  "/media-files/:id/subtitle-tracks/:trackId",
+  "/artwork/:id",
+]);
 
 const READ_METHODS = new Set(["GET", "HEAD"]);
 
@@ -48,8 +51,8 @@ export function scopeAllowsRoute(scope: string, method: string, routeUrl: string
   const m = method.toUpperCase();
   if (m === "OPTIONS") return true;
   if (READ_METHODS.has(m)) {
-    if (routeUrl === undefined) return true;
-    return !JELLYFIN_DENIED_READ_PREFIXES.some((p) => routeUrl === p.replace(/\/$/, "") || routeUrl.startsWith(p));
+    if (routeUrl === undefined) return true; // no route matched: a 404 anyway
+    return JELLYFIN_READS.has(routeUrl);
   }
   if (routeUrl === undefined) return false;
   return JELLYFIN_WRITES.has(`${m} ${routeUrl}`);

@@ -10,24 +10,24 @@ test("unknown scopes are denied everything", () => {
   assert.equal(scopeAllowsRoute("", "GET", "/libraries"), false);
 });
 
-test("profile-level reads are allowed", () => {
+test("the layer's reads are allowed", () => {
   for (const url of [
     "/libraries",
-    "/media-items/:id",
-    "/media-items/:id/files",
     "/catalog/items",
+    "/catalog/items/:id",
+    "/catalog/latest",
+    "/catalog/resume",
+    "/catalog/next-up",
     "/media-files/:id/direct",
     "/media-files/:id/subtitle-tracks/:trackId",
     "/artwork/:id",
-    "/continue-watching",
-    "/profiles",
   ]) {
     assert.equal(scopeAllowsRoute(J, "GET", url), true, url);
     assert.equal(scopeAllowsRoute(J, "HEAD", url), true, url);
   }
 });
 
-test("admin and side-effectful reads are denied", () => {
+test("every other read is denied, including unknown/future ones", () => {
   for (const url of [
     "/admin/queues",
     "/admin/queues/:name/jobs",
@@ -41,6 +41,14 @@ test("admin and side-effectful reads are denied", () => {
     "/metadata/search",
     "/metadata/artwork-proxy",
     "/setup/state",
+    "/profiles",
+    "/profiles/:id",
+    "/auth/sessions",
+    "/auth/devices",
+    "/parties/:partyId",
+    "/avatars",
+    "/continue-watching",
+    "/some/read/added/next/year",
   ]) {
     assert.equal(scopeAllowsRoute(J, "GET", url), false, url);
   }
@@ -111,4 +119,28 @@ test("profile binding: any profileId carried must be the bound one", () => {
   assert.equal(scopeProfileMatches(p, { query: { profileId: "other" } }), false);
   assert.equal(scopeProfileMatches(p, { body: { profileId: "other" } }), false);
   assert.equal(scopeProfileMatches(p, { params: { profileId: "other" } }), false);
+});
+
+// The read allowlist names route patterns; a renamed route would silently
+// break the Jellyfin layer. Every allowed read must exist in the route table.
+test("against the real route table: every allowlisted read exists", () => {
+  const dir = new URL(".", import.meta.url);
+  const reads = new Set<string>();
+  const re = /app\.get(?:<[^(]*?>)?\(\s*"([^"]+)"/g;
+  for (const f of readdirSync(dir)) {
+    if (!f.endsWith(".ts") || f.endsWith(".test.ts")) continue;
+    for (const m of readFileSync(new URL(f, dir), "utf8").matchAll(re)) reads.add(m[1]!);
+  }
+  const allowed = [...reads].filter((u) => scopeAllowsRoute(J, "GET", u)).sort();
+  assert.deepEqual(allowed, [
+    "/artwork/:id",
+    "/catalog/items",
+    "/catalog/items/:id",
+    "/catalog/latest",
+    "/catalog/next-up",
+    "/catalog/resume",
+    "/libraries",
+    "/media-files/:id/direct",
+    "/media-files/:id/subtitle-tracks/:trackId",
+  ]);
 });

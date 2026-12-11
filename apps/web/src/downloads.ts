@@ -30,6 +30,7 @@ import {
   artworkOf,
   cacheArtwork,
   clearOfflineEntries,
+  flushWatchSync,
   offlineEntries,
   pruneArtwork,
   recordOfflineEntry,
@@ -525,6 +526,19 @@ export async function removeAllDownloads(serverIds: string[]): Promise<void> {
   await Promise.all([...ids].map(deleteServerRow));
   libraryChanged();
   pruneOfflineExtras();
+}
+
+/**
+ * Sign-out: sync what was watched offline, then take every download off this
+ * device (like the streaming apps) — whoever signs in here next must not
+ * inherit them. Bounded so a dead server never holds up signing out.
+ */
+export async function forgetDownloads(): Promise<void> {
+  const work = (async () => {
+    await flushWatchSync(null).catch(() => 0);
+    await removeAllDownloads([]).catch(() => {});
+  })();
+  await Promise.race([work, new Promise((r) => setTimeout(r, 5000))]);
 }
 
 /**

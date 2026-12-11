@@ -50,7 +50,12 @@ export function useConnectivity(profileId: string | null) {
     onlineRef.current = true;
     setOnline(true);
     publish(true);
-    flushWatchSync(profileRef.current).catch(() => {});
+    // "online" often fires before the network is usable: retry a few times.
+    const flush = (tries: number): void =>
+      void flushWatchSync(profileRef.current).catch(() => {
+        if (tries > 0) setTimeout(() => flush(tries - 1), 5000);
+      });
+    flush(3);
   }, []);
 
   const markOffline = useCallback(() => {

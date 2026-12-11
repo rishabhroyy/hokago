@@ -4,7 +4,8 @@ import { paths, useRouter } from "../router";
 import { useIsAdmin, usePrimaryProfile } from "../profile";
 import { useSoundToggle, useWiiSound } from "./useWiiSound";
 import { clearAuth } from "../api-client";
-import { canDownload } from "../downloads";
+import { canDownload, forgetDownloads } from "../downloads";
+import { offlineEntries } from "../offline";
 import { Icon } from "./icons";
 import { LogoMark } from "./Logo";
 import { popAndPing, starShower, useKonami, useReducedMotion } from "./effects";
@@ -232,7 +233,9 @@ export function TopNav() {
               )}
               <button
                 className="flex w-full items-center gap-2.5 px-4 py-2.5 text-left text-meta font-medium text-ink transition-colors hover:bg-accent/8 hover:text-accent"
-                onClick={() => {
+                onClick={async () => {
+                  if (offlineEntries().length > 0 && !confirm("Signing out removes your downloads from this device.")) return;
+                  await forgetDownloads();
                   clearAuth();
                   location.assign("/login");
                 }}

@@ -20,6 +20,12 @@ await fetchSetupState();
 // downloads need one. Then pick up any download a reload interrupted.
 void ensureDeviceRegistered().finally(resumePendingDownloads);
 
+// Offline app shell (dist/sw.js, generated from sw/sw.js by vite.config.ts).
+// Production only: in dev it would cache Vite's on-demand module graph.
+if (import.meta.env.PROD && "serviceWorker" in navigator) {
+  void navigator.serviceWorker.register("/sw.js").catch(() => {});
+}
+
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <App />

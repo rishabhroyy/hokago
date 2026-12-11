@@ -9,6 +9,13 @@
     <meta name="theme-color" content="#121110" />
     <title>hokago</title>
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <!-- Installable web app (Add to Home Screen) — every icon from our own origin. -->
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="hokago" />
     <!-- Boot splash: inline so it paints before any JS/CSS arrives, then
          src/splash.ts fades it once fonts + the first screen are ready —
          the app renders underneath instead of popping in piece by piece. -->

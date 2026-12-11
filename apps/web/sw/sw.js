@@ -1,0 +1,130 @@
+/* hokago offline app shell — hand-written service worker, no workbox.
+ *
+ * Built into dist/sw.js by the offlineShell plugin in vite.config.ts, which
+ * replaces __VERSION__ (a hash of this build) and __PRECACHE__ (every file of
+ * the build: index.html, hashed JS/CSS, lazy chunks, workers, wasm, icons).
+ *
+ * Strategy, and why:
+ *  - install: precache the WHOLE build, not runtime-cache-as-you-go. A lazy
+ *    chunk (admin, the player, JASSUB's wasm) first needed while offline
+ *    would otherwise be missing; the build is a few MB, fetched once per
+ *    release.
+ *  - navigations: network first (always the fresh index.html while the
+ *    server is up). Offline, a slow/unreachable server, or an error status
+ *    (an SPA route sharing an API prefix like /downloads) → cached shell.
+ *  - precached files: cache first (hashed names never change content).
+ *  - UI fonts (/fonts list + /fonts/<hash> files): the self-hosted fonts
+ *    the app and subtitles render with. Files are hash-addressed and
+ *    immutable → cache first; the list → network first, cache fallback.
+ *  - everything else — API, media, artwork, /health, download artifacts —
+ *    is never touched: straight to the network, never cached.
+ *
+ * Every response served from a cache gets COOP/COEP re-applied: JASSUB needs
+ * a cross-origin-isolated page (SharedArrayBuffer), and a document the SW
+ * serves only carries the headers on the SW's own Response. Values mirror
+ * apps/api/src/web-routes.ts.
+ */
+const VERSION = "__VERSION__";
+const PRECACHE = __PRECACHE__;
+const SHELL = `hokago-shell-${VERSION}`;
+const FONTS = "hokago-fonts";
+const NAV_TIMEOUT_MS = 5000;
+const PRECACHED = new Set(PRECACHE);
+
+function isolated(res) {
+  const headers = new Headers(res.headers);
+  headers.set("Cross-Origin-Opener-Policy", "same-origin");
+  headers.set("Cross-Origin-Embedder-Policy", "require-corp");
+  return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+}
+
+async function cacheFonts() {
+  const cache = await caches.open(FONTS);
+  const res = await fetch("/fonts", { cache: "no-store" });
+  if (!res.ok) return;
+  await cache.put("/fonts", res.clone());
+  const fonts = await res.json();
+  await Promise.all(
+    fonts.map(async (f) => {
+      if (await cache.match(f.url)) return;
+      const r = await fetch(f.url);
+      if (r.ok) await cache.put(f.url, r);
+    }),
+  );
+}
+
+self.addEventListener("install", (event) => {
+  event.waitUntil(
+    (async () => {
+      const cache = await caches.open(SHELL);
+      await cache.addAll(PRECACHE.map((url) => new Request(url, { cache: "reload" })));
+      await cacheFonts().catch(() => {}); // best-effort: the server may be mid-restart
+      await self.skipWaiting();
+    })(),
+  );
+});
+
+self.addEventListener("activate", (event) => {
+  event.waitUntil(
+    (async () => {
+      for (const key of await caches.keys()) {
+        if (key.startsWith("hokago-shell-") && key !== SHELL) await caches.delete(key);
+      }
+      await self.clients.claim();
+    })(),
+  );
+});
+
+async function shell() {
+  const cached = await caches.match("/index.html", { cacheName: SHELL });
+  return cached ? isolated(cached) : Response.error();
+}
+
+async function navigate(request) {
+  try {
+    const res = await Promise.race([
+      fetch(request),
+      new Promise((_, reject) => setTimeout(() => reject(new Error("timeout")), NAV_TIMEOUT_MS)),
+    ]);
+    // Non-2xx = an API route answering a page load (401 JSON for /downloads)
+    // or a reverse proxy's 502 while hokago is down — the shell beats both.
+    if (res.ok) return res;
+  } catch {
+    // offline / server unreachable
+  }
+  return shell();
+}
+
+async function cacheFirst(request, cacheName) {
+  const cache = await caches.open(cacheName);
+  const hit = await cache.match(request);
+  if (hit) return isolated(hit);
+  const res = await fetch(request);
+  if (res.ok && cacheName === FONTS) await cache.put(request, res.clone());
+  return res;
+}
+
+async function fontList(request) {
+  const cache = await caches.open(FONTS);
+  try {
+    const res = await fetch(request);
+    if (res.ok) await cache.put("/fonts", res.clone());
+    return res;
+  } catch {
+    const hit = await cache.match("/fonts");
+    return hit ? isolated(hit) : new Response("[]", { headers: { "Content-Type": "application/json" } });
+  }
+}
+
+self.addEventListener("fetch", (event) => {
+  const request = event.request;
+  if (request.method !== "GET") return;
+  const url = new URL(request.url);
+  if (url.origin !== self.location.origin) return;
+
+  if (request.mode === "navigate") return event.respondWith(navigate(request));
+  if (PRECACHED.has(url.pathname)) return event.respondWith(cacheFirst(request, SHELL));
+  if (url.pathname === "/fonts") return event.respondWith(fontList(request));
+  if (/^\/fonts\/[^/]+$/.test(url.pathname)) return event.respondWith(cacheFirst(request, FONTS));
+  // API, media, artwork, downloads: not ours to cache.
+});

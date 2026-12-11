@@ -133,6 +133,9 @@ export function registerLibraryRoutes(app: FastifyInstance): void {
       return result(v, v.length, 0);
     }),
   );
+  // Intro/outro markers (skip intro). hokago has no segments yet (a later
+  // build-order step): an empty list, not a 404, is the honest answer.
+  app.get("/MediaSegments/:itemId", async (req) => withUser(req, async () => result([], 0, 0)));
   app.get("/UserViews/GroupingOptions", async () => []);
   app.get("/Users/:userId/GroupingOptions", async () => []);
 

@@ -364,6 +364,24 @@ export function collectionType(counts: { movies: number; series: number }): "mov
   return counts.movies > counts.series ? "movies" : "tvshows";
 }
 
+/**
+ * Jellyfin VirtualFolderInfo for /Library/VirtualFolders (Infuse fetches it
+ * right after UserViews and errors out without it). Locations are
+ * placeholders: the layer never knows real server paths, by design.
+ */
+export function virtualFolderDto(view: JfBaseItem) {
+  const location = `/hokago/${view.Name}`;
+  return {
+    Name: view.Name,
+    Locations: [location],
+    CollectionType: view.CollectionType,
+    ItemId: view.Id,
+    PrimaryImageItemId: view.Id,
+    RefreshStatus: "Idle",
+    LibraryOptions: { PathInfos: [{ Path: location }], EnableRealtimeMonitor: false },
+  };
+}
+
 export function libraryViewDto(
   lib: LibrarySummary,
   serverId: string,

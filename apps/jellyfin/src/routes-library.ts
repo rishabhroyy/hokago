@@ -3,7 +3,7 @@ import { Readable } from "node:stream";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { CatalogItem, LibrarySummary } from "./wire.js";
 import { config, serverId } from "./config.js";
-import { artworkFor, itemDto, libraryViewDto } from "./dto.js";
+import { artworkFor, itemDto, libraryViewDto, virtualFolderDto } from "./dto.js";
 import { fetchCatalog, fetchDetail, fetchLibraries, fetchParents, withUser, clientAuth } from "./http.js";
 import { artworkIdFromTag, toUuid } from "./ids.js";
 import { mapItemsQuery, parseKinds } from "./items-query.js";
@@ -121,6 +121,13 @@ export function registerLibraryRoutes(app: FastifyInstance): void {
     }),
   );
   app.get("/Users/:userId/Views", async (req) =>
+    withUser(req, async (ctx) => {
+      const v = await views(ctx);
+      return result(v, v.length, 0);
+    }),
+  );
+  app.get("/Library/VirtualFolders", async (req) => withUser(req, async (ctx) => (await views(ctx)).map(virtualFolderDto)));
+  app.get("/Library/MediaFolders", async (req) =>
     withUser(req, async (ctx) => {
       const v = await views(ctx);
       return result(v, v.length, 0);

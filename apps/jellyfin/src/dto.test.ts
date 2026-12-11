@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { itemDto, mediaSourceDto, userDataDto, externalSubtitleAt, artworkFor, libraryViewDto } from "./dto.js";
+import { itemDto, mediaSourceDto, userDataDto, externalSubtitleAt, artworkFor, libraryViewDto, virtualFolderDto } from "./dto.js";
 import { userDto, jellyfinUserName } from "./user-dto.js";
 import { mapItemsQuery, parseKinds } from "./items-query.js";
 import { toJellyfinId } from "./ids.js";
@@ -214,4 +214,13 @@ test("Items query mapping", () => {
   assert.equal(mapItemsQuery({ Filters: "IsFavorite" }, libs, 100).empty, true);
   assert.equal(mapItemsQuery({ Filters: "IsResumable" }, libs, 100).query.filter, "resumable");
   assert.deepEqual(parseKinds(undefined, "Episode,Season").kinds, ["MOVIE", "SERIES"]);
+});
+
+test("virtual folders mirror the library views without real paths", () => {
+  const view = libraryViewDto({ id: "11111111-1111-1111-1111-111111111111", name: "Movies" } as never, "srv", { movies: 2, series: 0 });
+  const vf = virtualFolderDto(view);
+  assert.equal(vf.Name, "Movies");
+  assert.equal(vf.ItemId, view.Id);
+  assert.equal(vf.CollectionType, "movies");
+  assert.deepEqual(vf.Locations, ["/hokago/Movies"]);
 });

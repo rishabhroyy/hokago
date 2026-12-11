@@ -54,7 +54,10 @@ export async function registerWatchStateRoutes(app: ZodFastifyInstance): Promise
         where: { id: req.params.sessionId },
         include: { partyMember: true },
       });
-      if (!session) return reply.code(404).send({ error: "session not found" });
+      // A scoped token may only drive its own profile's sessions.
+      if (!session || (req.scopeProfileId && session.profileId !== req.scopeProfileId)) {
+        return reply.code(404).send({ error: "session not found" });
+      }
 
       const { positionMs, durationMs } = req.body;
       const now = new Date();
@@ -167,7 +170,10 @@ export async function registerWatchStateRoutes(app: ZodFastifyInstance): Promise
         where: { id: req.params.sessionId },
         include: { partyMember: true },
       });
-      if (!session) return reply.code(404).send({ error: "session not found" });
+      // A scoped token may only drive its own profile's sessions.
+      if (!session || (req.scopeProfileId && session.profileId !== req.scopeProfileId)) {
+        return reply.code(404).send({ error: "session not found" });
+      }
 
       // Kills the session's ffmpeg child (if any) and frees its transcode
       // slot — without this every stopped playback leaves ffmpeg running.

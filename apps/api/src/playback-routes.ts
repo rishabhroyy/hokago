@@ -1058,6 +1058,41 @@ export async function registerPlaybackRoutes(app: ZodFastifyInstance): Promise<v
     },
     async (req, reply) => {
     const { profileId, mediaItemId, mediaFileId, deviceProfile, subtitleTrackId, audioStreamIndex } = req.body;
+
+    // Scoped (Jellyfin-layer) tokens: the client (Infuse) decodes everything
+    // itself, so the session is always DIRECT_PLAY — no decision engine, no
+    // ffmpeg, no transcode slot. Bytes come from /media-files/:id/direct.
+    // Still a real PlaybackSession (non-negotiable #14: every start records one).
+    if (req.scope) {
+      const file = await db.mediaFile.findUnique({
+        where: { id: mediaFileId },
+        select: { mediaItemId: true, durationMs: true },
+      });
+      if (!file || file.mediaItemId !== mediaItemId) return reply.code(404).send({ error: "media file not found" });
+      const durationMs = file.durationMs ?? 0;
+      const resumeMs = await resumePositionMs(profileId, mediaItemId, durationMs);
+      const session = await db.playbackSession.create({
+        data: {
+          profileId,
+          mediaItemId,
+          mediaFileId,
+          method: "DIRECT_PLAY",
+          deviceProfile: { scope: req.scope, client: deviceProfile } as object,
+          positionMs: resumeMs,
+        },
+      });
+      void broadcastPresence();
+      return {
+        sessionId: session.id,
+        method: "DIRECT_PLAY" as const,
+        reasons: [`scope:${req.scope}`],
+        playlistUrl: null,
+        streamUrl: null,
+        resumePositionMs: resumeMs,
+        absoluteDurationMs: durationMs,
+      };
+    }
+
     const candidate = await buildCandidateInput(mediaFileId, subtitleTrackId, audioStreamIndex);
     if (!candidate) return reply.code(404).send({ error: "media file not found" });
 

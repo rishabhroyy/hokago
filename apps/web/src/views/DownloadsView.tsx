@@ -28,10 +28,10 @@ import { Icon } from "../ui/icons";
 import { useWiiSound } from "../ui/useWiiSound";
 
 const STATUS_LABEL: Record<DownloadInfo["status"], string> = {
-  QUEUED: "queued",
-  PROCESSING: "preparing…",
-  READY: "ready",
-  FAILED: "failed",
+  QUEUED: "Waiting for the server…",
+  PROCESSING: "Preparing on the server…",
+  READY: "Ready",
+  FAILED: "Failed",
 };
 
 /** One row: a server download for this device, a local copy, or both. */
@@ -51,7 +51,7 @@ function StorageLine({ refresh }: { refresh: number }) {
   const free = est.quota !== undefined ? Math.max(0, est.quota - est.usage) : null;
   return (
     <span>
-      {fmtBytes(est.usage)} used{free !== null && <> · ~{fmtBytes(free)} available</>}
+      {fmtBytes(est.usage)} used{free !== null && <> · {fmtBytes(free)} free</>}
     </span>
   );
 }
@@ -59,15 +59,27 @@ function StorageLine({ refresh }: { refresh: number }) {
 function ProgressBar({ a }: { a: DownloadActivity }) {
   const pct = a.total > 0 ? Math.min(100, Math.round((a.received / a.total) * 100)) : 0;
   return (
-    <span className="mt-1.5 flex items-center gap-2">
-      <span className="h-1.5 w-full max-w-[220px] overflow-hidden rounded-full bg-line">
-        <span className="block h-full bg-wii-deep transition-all" style={{ width: `${pct}%` }} />
-      </span>
-      <span className="font-mono text-kicker text-ink-3">
-        {pct}% · {fmtBytes(a.received)} / {fmtBytes(a.total)}
-      </span>
+    <span className="mt-2.5 block h-1.5 w-full overflow-hidden rounded-full bg-line">
+      <span className="block h-full rounded-full bg-wii-deep transition-[width] duration-500 ease-smooth" style={{ width: `${pct}%` }} />
     </span>
   );
+}
+
+/** One quiet line under the title: what it is and where it stands. */
+function caption(r: Row, a: DownloadActivity | undefined, quality: string | null): { text: string; tone: "muted" | "good" | "bad" } {
+  const q = quality ? `${quality} · ` : "";
+  if (a?.phase === "building") return { text: `${q}Preparing on the server…`, tone: "muted" };
+  if (a?.phase === "saving") {
+    const pct = a.total > 0 ? Math.min(100, Math.round((a.received / a.total) * 100)) : 0;
+    return { text: `Downloading ${pct}%${a.total > 0 ? ` · ${fmtBytes(a.received)} of ${fmtBytes(a.total)}` : ""}`, tone: "muted" };
+  }
+  if (a?.phase === "error") return { text: a.error ?? "Stopped", tone: "bad" };
+  if (r.local) return { text: `${q}${fmtBytes(r.local.sizeBytes)}${r.server ? "" : " · only on this device"}`, tone: "good" };
+  const d = r.server;
+  if (!d) return { text: "", tone: "muted" };
+  if (d.status === "FAILED") return { text: d.error ?? "The server couldn't prepare this", tone: "bad" };
+  if (d.status === "READY") return { text: `${q}${fmtBytes(d.sizeBytes)} · Ready to save`, tone: "muted" };
+  return { text: `${q}${STATUS_LABEL[d.status]}`, tone: "muted" };
 }
 
 export function DownloadsView() {
@@ -78,7 +90,7 @@ export function DownloadsView() {
   const [server, setServer] = useState<DownloadInfo[] | null>(null);
   const [serverDown, setServerDown] = useState(false);
   const [local, setLocal] = useState<OfflineEntry[]>(() => offlineEntries());
-  const [titles, setTitles] = useState<Record<string, string>>({});
+  const [titles, setTitles] = useState<Record<string, { title: string; poster?: string }>>({});
   const [error, setError] = useState<string | null>(null);
   const [storageTick, setStorageTick] = useState(0);
 
@@ -129,7 +141,7 @@ export function DownloadsView() {
     const missing = server.filter((d) => !(d.mediaItemId in titles)).map((d) => d.mediaItemId);
     for (const id of new Set(missing)) {
       void fetchMediaItemDetail(id, profileId ?? undefined).then((item) => {
-        setTitles((t) => ({ ...t, [id]: item?.title ?? "Untitled" }));
+        setTitles((t) => ({ ...t, [id]: { title: item?.title ?? "Untitled", poster: item?.posterUrl ?? undefined } }));
       });
     }
   }, [server, titles, profileId]);
@@ -154,7 +166,7 @@ export function DownloadsView() {
       subtitleTrackIds: d.subtitleTrackIds,
       meta: {
         profileId,
-        title: detail?.title ?? titles[d.mediaItemId] ?? "Download",
+        title: detail?.title ?? titles[d.mediaItemId]?.title ?? "Download",
         kind: detail?.kind === "EPISODE" ? "EPISODE" : "MOVIE",
         posterUrl: detail?.posterUrl ?? undefined,
         backdropUrl: detail?.backdropUrl ?? undefined,
@@ -188,33 +200,25 @@ export function DownloadsView() {
 
   return (
     <div className="mx-auto min-h-screen max-w-[900px] px-6 pb-24 pt-28">
-      <div className="mb-2 flex flex-wrap items-center justify-between gap-3">
-        <h1 className="font-display text-title font-bold">Downloads</h1>
-        <div className="flex flex-wrap items-center gap-2">
-          <button className="btn btn-ghost" onClick={() => navigate(paths.offline())}>
-            <Icon name="wifi-off" className="h-4 w-4" />
-            Offline library
-          </button>
-          {rows.length > 0 && (
-            <button className="btn btn-ghost" onClick={() => void removeAll()}>
-              <Icon name="trash" className="h-4 w-4" />
-              Remove all
+      <div className="mb-8 flex flex-wrap items-end justify-between gap-4">
+        <div className="flex flex-col gap-1.5">
+          <h1 className="font-display text-title font-bold">Downloads</h1>
+          <p className="text-meta text-ink-3">
+            <StorageLine refresh={storageTick} />
+          </p>
+          {iosAdvice && (
+            <button
+              className="self-start text-small font-medium text-ink-3 underline decoration-line underline-offset-2 hover:text-wii-deep"
+              onClick={() => openInstallPrompt()}
+            >
+              Kept while you open hokago at least weekly
             </button>
           )}
         </div>
-      </div>
-      <div className="mb-8 flex flex-col gap-1">
-        <div className="font-mono text-kicker uppercase tracking-[0.1em] text-ink-3">
-          <StorageLine refresh={storageTick} />
-        </div>
-        {iosAdvice && (
-          <button
-            className="self-start text-small font-medium text-ink-3 underline decoration-line underline-offset-2 hover:text-wii-deep"
-            onClick={() => openInstallPrompt()}
-          >
-            Kept while you open hokago at least weekly
-          </button>
-        )}
+        <button className="btn btn-ghost" onClick={() => navigate(paths.offline())}>
+          <Icon name="wifi-off" className="h-4 w-4" />
+          Offline library
+        </button>
       </div>
       {error && (
         <p className="mb-5 rounded-2xl bg-accent/10 px-4 py-2.5 text-small font-semibold text-accent">{error}</p>
@@ -233,102 +237,97 @@ export function DownloadsView() {
           {rows.map((r) => {
             const d = r.server;
             const a = activity[r.id];
-            const title = r.local?.title ?? titles[r.mediaItemId] ?? "…";
+            const title = r.local?.title ?? titles[r.mediaItemId]?.title ?? "…";
+            const poster = r.local?.posterUrl ?? titles[r.mediaItemId]?.poster;
             const quality = r.local?.quality ?? (d ? qualityOfRow(d) : null);
+            const cap = caption(r, a, quality);
+            const inFlight = a !== undefined && a.phase !== "error";
             return (
-              <li key={r.id} className="panel flex items-center gap-4 rounded-[22px] px-5 py-4">
-                <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-paper ring-1 ring-line max-[520px]:hidden">
-                  <Icon name="download" className="h-5 w-5 text-wii-deep" />
+              <li key={r.id} className="panel flex items-center gap-4 rounded-panel p-3 pr-4">
+                <span className="relative h-[84px] w-14 shrink-0 overflow-hidden rounded-xl bg-paper ring-1 ring-line">
+                  <span className="absolute inset-0 flex items-center justify-center">
+                    <Icon name="film" className="h-5 w-5 text-ink-3" />
+                  </span>
+                  {poster && (
+                    <img
+                      src={poster}
+                      alt=""
+                      loading="lazy"
+                      className="relative h-full w-full object-cover"
+                      onError={(e) => (e.currentTarget.style.display = "none")}
+                    />
+                  )}
                 </span>
                 <div className="min-w-0 flex-1">
-                  <div className="truncate text-meta font-bold text-ink">
-                    {title}
-                    {r.local?.subtitle && <span className="font-semibold text-ink-2"> · {r.local.subtitle}</span>}
-                  </div>
-                  <div className="mt-0.5 flex flex-wrap items-center gap-x-2 whitespace-nowrap font-mono text-kicker uppercase tracking-[0.1em] text-ink-3">
-                    {quality && <span>{quality}</span>}
-                    {a ? (
-                      <>
-                        <span>·</span>
-                        <span>{a.phase === "building" ? "server is preparing…" : a.phase === "saving" ? "saving…" : "stopped"}</span>
-                      </>
-                    ) : r.local ? (
-                      <>
-                        <span>·</span>
-                        <span>{fmtBytes(r.local.sizeBytes)}</span>
-                        <span className="normal-case tracking-normal text-wii-deep">
-                          · {d ? "saved to this device" : "kept on this device only"}
-                        </span>
-                      </>
-                    ) : d ? (
-                      <>
-                        <span>·</span>
-                        <span>{STATUS_LABEL[d.status]}</span>
-                        <span>·</span>
-                        <span>{fmtBytes(d.sizeBytes)}</span>
-                      </>
-                    ) : null}
+                  <div className="truncate text-meta font-bold text-ink">{title}</div>
+                  {r.local?.subtitle && <div className="truncate text-small font-semibold text-ink-2">{r.local.subtitle}</div>}
+                  <div
+                    className={`mt-0.5 truncate text-small tabular-nums ${cap.tone === "bad" ? "font-semibold text-accent" : cap.tone === "good" ? "text-wii-deep" : "text-ink-3"}`}
+                  >
+                    {cap.text}
                   </div>
                   {a?.phase === "saving" && <ProgressBar a={a} />}
-                  {a?.phase === "error" && a.error && <div className="mt-1 text-kicker text-accent">{a.error}</div>}
-                  {!a && d?.status === "FAILED" && d.error && (
-                    <div className="mt-1 truncate text-kicker text-accent">{d.error}</div>
-                  )}
                 </div>
-                <div className="flex shrink-0 items-center gap-2">
-                  {a && a.phase !== "error" ? (
-                    <button
-                      className="btn btn-ghost"
-                      onClick={() => {
-                        s.select();
-                        void cancelDownload(r.id).then(load);
-                      }}
-                    >
-                      <Icon name="x" className="h-4 w-4" />
-                      Cancel
-                    </button>
-                  ) : a?.phase === "error" && isPending(r.id) ? (
-                    <button className="btn btn-ghost" onClick={() => retryDownload(r.id)}>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {inFlight ? null : a?.phase === "error" && isPending(r.id) ? (
+                    <button className="btn btn-ghost max-sm:!px-3.5" onClick={() => retryDownload(r.id)}>
                       <Icon name="refresh" className="h-4 w-4" />
-                      Resume
+                      <span className="max-sm:sr-only">Resume</span>
                     </button>
                   ) : r.local ? (
-                    <button className="btn btn-primary" onClick={() => navigate(paths.offlineWatch(r.id, r.local!.profileId ?? profileId ?? "dev"))}>
+                    <button
+                      className="btn btn-primary max-sm:!px-3.5"
+                      title="Play"
+                      onClick={() => navigate(paths.offlineWatch(r.id, r.local!.profileId ?? profileId ?? "dev"))}
+                    >
                       <Icon name="play" className="h-4 w-4" />
-                      Play
+                      <span className="max-sm:sr-only">Play</span>
                     </button>
                   ) : d?.status === "READY" ? (
                     <button
-                      className="btn btn-primary"
+                      className="btn btn-primary max-sm:!px-3.5"
                       onClick={() => {
                         s.select();
                         void adoptServerDownload(d, profileId);
                       }}
                     >
                       <Icon name="download" className="h-4 w-4" />
-                      Save to this device
+                      <span className="max-sm:sr-only">Save</span>
                     </button>
                   ) : d?.status === "FAILED" ? (
-                    <button className="btn btn-ghost" onClick={() => void retryFailed(d)}>
+                    <button className="btn btn-ghost max-sm:!px-3.5" onClick={() => void retryFailed(d)}>
                       <Icon name="refresh" className="h-4 w-4" />
-                      Retry
+                      <span className="max-sm:sr-only">Retry</span>
                     </button>
                   ) : null}
+                  {/* one secondary action: stop while in flight, remove otherwise */}
                   <button
-                    className="icobtn flex h-9 w-9 items-center justify-center rounded-full text-ink-3 transition-colors hover:bg-accent/10 hover:text-accent"
-                    title="Remove download"
+                    className="icobtn flex h-10 w-10 items-center justify-center rounded-full text-ink-3 transition-colors hover:bg-accent/10 hover:text-accent"
+                    title={inFlight ? "Cancel download" : "Remove download"}
+                    aria-label={inFlight ? "Cancel download" : "Remove download"}
                     onClick={() => {
                       s.select();
-                      void removeDownload(r.id).then(load);
+                      void (inFlight ? cancelDownload(r.id) : removeDownload(r.id)).then(load);
                     }}
                   >
-                    <Icon name="trash" className="h-4 w-4" />
+                    <Icon name={inFlight ? "x" : "trash"} className="h-4 w-4" />
                   </button>
                 </div>
               </li>
             );
           })}
         </ul>
+      )}
+      {rows.length > 1 && (
+        <div className="mt-6 flex justify-end">
+          <button
+            className="flex items-center gap-2 rounded-full px-3 py-2 text-small font-semibold text-ink-3 transition-colors hover:bg-accent/10 hover:text-accent"
+            onClick={() => void removeAll()}
+          >
+            <Icon name="trash" className="h-4 w-4" />
+            Remove all downloads
+          </button>
+        </div>
       )}
     </div>
   );

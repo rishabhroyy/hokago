@@ -36,6 +36,10 @@ function dayStart(d: Date): Date {
 }
 
 /** / — PlaybackState updates live during playback, continue-watching, next-episode rollover. */
+async function ownsProfile(accountId: string, profileId: string): Promise<boolean> {
+  return (await db.profile.count({ where: { id: profileId, accountId } })) > 0;
+}
+
 export async function registerWatchStateRoutes(app: ZodFastifyInstance): Promise<void> {
   app.post(
     "/playback/:sessionId/heartbeat",
@@ -52,10 +56,14 @@ export async function registerWatchStateRoutes(app: ZodFastifyInstance): Promise
       // into the party (position + liveness) in the same transaction.
       const session = await db.playbackSession.findUnique({
         where: { id: req.params.sessionId },
-        include: { partyMember: true },
+        include: { partyMember: true, profile: { select: { accountId: true } } },
       });
-      // A scoped token may only drive its own profile's sessions.
-      if (!session || (req.scopeProfileId && session.profileId !== req.scopeProfileId)) {
+      // Only the owning account may drive a session; a scoped token only its own profile's.
+      if (
+        !session ||
+        session.profile.accountId !== req.accountId ||
+        (req.scopeProfileId && session.profileId !== req.scopeProfileId)
+      ) {
         return reply.code(404).send({ error: "session not found" });
       }
 
@@ -168,10 +176,14 @@ export async function registerWatchStateRoutes(app: ZodFastifyInstance): Promise
     async (req, reply) => {
       const session = await db.playbackSession.findUnique({
         where: { id: req.params.sessionId },
-        include: { partyMember: true },
+        include: { partyMember: true, profile: { select: { accountId: true } } },
       });
-      // A scoped token may only drive its own profile's sessions.
-      if (!session || (req.scopeProfileId && session.profileId !== req.scopeProfileId)) {
+      // Only the owning account may drive a session; a scoped token only its own profile's.
+      if (
+        !session ||
+        session.profile.accountId !== req.accountId ||
+        (req.scopeProfileId && session.profileId !== req.scopeProfileId)
+      ) {
         return reply.code(404).send({ error: "session not found" });
       }
 
@@ -211,6 +223,9 @@ export async function registerWatchStateRoutes(app: ZodFastifyInstance): Promise
     },
     async (req, reply) => {
       const { profileId, watched } = req.body;
+      if (!(await ownsProfile(req.accountId!, profileId))) {
+        return reply.code(404).send({ error: "profile not found" });
+      }
       const item = await db.mediaItem.findUnique({
         where: { id: req.params.mediaItemId },
         select: { id: true },
@@ -294,14 +309,17 @@ export async function registerWatchStateRoutes(app: ZodFastifyInstance): Promise
     "/continue-watching",
     {
       preHandler: app.authenticate,
-      schema: { querystring: ContinueWatchingQuery, response: { 200: ContinueWatchingResponse } },
+      schema: { querystring: ContinueWatchingQuery, response: { 200: ContinueWatchingResponse, 404: ErrorResponse } },
     },
-    async (req) => {
+    async (req, reply) => {
+      if (!(await ownsProfile(req.accountId!, req.query.profileId))) {
+        return reply.code(404).send({ error: "profile not found" });
+      }
       return loadContinueWatching(db, req.query.profileId);
     },
   );
 
-  // Offline watch-state replay: a native client plays a downloaded item with
+  // Offline watch-state replay: the offline web app plays a downloaded item with
   // no network, records progress locally, then pushes the whole batch back on
   // reconnect. Plain upserts against the same PlaybackState rows heartbeats
   // write — no watchDay credit (that's real-time watch time only).

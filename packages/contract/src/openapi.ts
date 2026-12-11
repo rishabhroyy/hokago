@@ -155,6 +155,17 @@ import {
 } from "./media-files.js";
 import { HomeQuery, HomeResponse } from "./home.js";
 import {
+  CatalogItemsQuery,
+  CatalogItemsResponse,
+  CatalogItemDetail,
+  CatalogItemParams,
+  CatalogItemQuery,
+  CatalogLatestQuery,
+  CatalogResumeQuery,
+  CatalogNextUpQuery,
+  NotFoundError as CatalogNotFoundError,
+} from "./catalog.js";
+import {
   WatchPartyResponse,
   CreatePartyBody,
   JoinPartyBody,
@@ -223,6 +234,46 @@ export function buildOpenApiDocument(): OpenAPIObject {
       200: { description: "OK", ...json(MediaItemFilesResponse) },
       404: { description: "Not found", ...json(BrowseNotFoundError) },
     },
+  });
+
+ // Catalog — paginated listing with per-profile user data
+  registry.registerPath({
+    method: "get",
+    path: "/catalog/items",
+    summary: "Paginated, filterable item listing (parent/library/kinds/ids/search/genre/played filters, sorts)",
+    request: { query: CatalogItemsQuery },
+    responses: { 200: { description: "OK", ...json(CatalogItemsResponse) } },
+  });
+  registry.registerPath({
+    method: "get",
+    path: "/catalog/items/{id}",
+    summary: "One catalog item with its media sources (streams + subtitle tracks)",
+    request: { params: CatalogItemParams, query: CatalogItemQuery },
+    responses: {
+      200: { description: "OK", ...json(CatalogItemDetail) },
+      404: { description: "Not found", ...json(CatalogNotFoundError) },
+    },
+  });
+  registry.registerPath({
+    method: "get",
+    path: "/catalog/latest",
+    summary: "Recently added (episodes collapse into their series)",
+    request: { query: CatalogLatestQuery },
+    responses: { 200: { description: "OK", ...json(CatalogItemsResponse) } },
+  });
+  registry.registerPath({
+    method: "get",
+    path: "/catalog/resume",
+    summary: "In-progress items for a profile, most recent first",
+    request: { query: CatalogResumeQuery },
+    responses: { 200: { description: "OK", ...json(CatalogItemsResponse) } },
+  });
+  registry.registerPath({
+    method: "get",
+    path: "/catalog/next-up",
+    summary: "Next episode per series for a profile",
+    request: { query: CatalogNextUpQuery },
+    responses: { 200: { description: "OK", ...json(CatalogItemsResponse) } },
   });
 
  // Profiles

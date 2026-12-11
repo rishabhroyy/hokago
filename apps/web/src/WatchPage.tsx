@@ -2260,6 +2260,8 @@ export function WatchPage({ mediaFileId }: { mediaFileId: string }) {
           <DefaultVideoLayout
             icons={defaultLayoutIcons}
             slots={{
+              // vidstack shows Cast wherever the browser supports it; Chromecast is permanently out (CLAUDE.md #12).
+              googleCastButton: null,
               currentTime: (
                 <PlayerTimeClock
                   kind="current"

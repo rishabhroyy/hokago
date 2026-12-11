@@ -404,8 +404,12 @@ export function WatchPage({ mediaFileId }: { mediaFileId: string }) {
   // Download or stream — whichever looks better (savedBeatsStream), or what
   // the viewer picked in the quality menu. Offline it's always the download;
   // null = online and still comparing.
-  const [savedPick, setSavedPick] = useState<{ fileId: string; use: boolean } | null>(null);
-  const useSaved = !saved ? false : !isOnline() ? true : savedPick?.fileId === mediaFileId ? savedPick.use : null;
+  // Latched per file: connectivity flapping mid-play must not swap the source
+  // under the viewer (a recomputed choice would unload the playing download).
+  const [savedPick, setSavedPick] = useState<{ fileId: string; use: boolean } | null>(() =>
+    saved && !isOnline() ? { fileId: mediaFileId, use: true } : null,
+  );
+  const useSaved = !saved ? false : savedPick?.fileId === mediaFileId ? savedPick.use : null;
   const local = useMemo(() => (useSaved ? saved : null), [useSaved, saved]);
   // Media time to continue from after switching download ↔ stream mid-play.
   const switchAtRef = useRef<number | null>(null);
@@ -699,16 +703,21 @@ export function WatchPage({ mediaFileId }: { mediaFileId: string }) {
     const urls: string[] = [];
     let cancelled = false;
     void (async () => {
-      const file = await localFile(local.downloadId, local.mediaFile);
+      const file = await localFile(local.downloadId, local.mediaFile).catch(() => null);
       if (cancelled) return;
-      if (!file) return setError("This download is missing from this device.");
+      if (!file) {
+        // Evicted by the browser (iOS after 7 idle days) or an OPFS error:
+        // stream it if the server's there, else say so.
+        if (isOnline()) return setSavedPick({ fileId: mediaFileId, use: false });
+        return setError("This download is missing from this device.");
+      }
       // OPFS files carry no MIME type; Safari wants one on a blob it plays.
       const media = URL.createObjectURL(file.slice(0, file.size, local.mediaFile.endsWith(".webm") ? "video/webm" : "video/mp4"));
       urls.push(media);
       const vtt: Record<string, string> = {};
       for (const t of local.subtitles) {
         if (isAssFormat(t.format)) continue;
-        const sub = await localFile(local.downloadId, t.file);
+        const sub = await localFile(local.downloadId, t.file).catch(() => null);
         if (!sub) continue;
         vtt[t.trackId] = URL.createObjectURL(new Blob([toVtt(await sub.text())], { type: "text/vtt" }));
         urls.push(vtt[t.trackId]);
@@ -867,6 +876,7 @@ export function WatchPage({ mediaFileId }: { mediaFileId: string }) {
   // Online with a download: can the stream beat it? Needs the source's height.
   useEffect(() => {
     if (!saved || useSaved !== null) return;
+    if (!isOnline()) return setSavedPick({ fileId: mediaFileId, use: true });
     let cancelled = false;
     void api
       .GET("/media-items/{id}/files", { params: { path: { id: mediaItemId } } })

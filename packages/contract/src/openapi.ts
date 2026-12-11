@@ -44,6 +44,10 @@ import {
   PairingStatusResponse,
   CreateInviteBody,
   InviteResponse,
+  JellyfinLoginBody,
+  JellyfinLoginResponse,
+  JellyfinTokenBody,
+  JellyfinTokenResponse,
   ErrorResponse as AuthErrorResponse,
 } from "./auth.js";
 import {
@@ -415,6 +419,27 @@ export function buildOpenApiDocument(): OpenAPIObject {
     responses: {
       200: { description: "OK — status, plus tokens when just approved", ...json(PairingStatusResponse) },
       404: { description: "Unknown pairing", ...json(AuthErrorResponse) },
+    },
+  });
+  registry.registerPath({
+    method: "post",
+    path: "/auth/jellyfin/login",
+    summary: "Jellyfin-layer login: account password → long-lived scoped, profile-bound, revocable token (unauthenticated)",
+    request: { body: json(JellyfinLoginBody) },
+    responses: {
+      200: { description: "OK", ...json(JellyfinLoginResponse) },
+      401: { description: "Invalid credentials", ...json(AuthErrorResponse) },
+      429: { description: "Rate limited", ...json(AuthErrorResponse) },
+    },
+  });
+  registry.registerPath({
+    method: "post",
+    path: "/auth/jellyfin/token",
+    summary: "Exchange a scoped Jellyfin token for a short-lived scoped access JWT (no rotation)",
+    request: { body: json(JellyfinTokenBody) },
+    responses: {
+      200: { description: "OK", ...json(JellyfinTokenResponse) },
+      401: { description: "Token invalid or revoked", ...json(AuthErrorResponse) },
     },
   });
 

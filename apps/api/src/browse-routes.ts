@@ -13,6 +13,7 @@ import {
 import { z } from "zod";
 import type { ZodFastifyInstance } from "./fastify-zod.js";
 import { primaryArtworkUrl, type ArtworkRef } from "./artwork.js";
+import { loadItemFiles } from "./item-files.js";
 
 const db = new PrismaClient();
 
@@ -323,11 +324,7 @@ export async function registerBrowseRoutes(app: ZodFastifyInstance): Promise<voi
       const item = await db.mediaItem.findUnique({ where: { id: req.params.id }, select: { id: true } });
       if (!item) return reply.code(404).send({ error: "media item not found" });
 
-      const files = await db.mediaFile.findMany({
-        where: { mediaItemId: item.id },
-        include: { streams: true, subtitleTracks: true },
-        orderBy: { createdAt: "asc" },
-      });
+      const files = await loadItemFiles(db, item.id);
 
       return files.map((f, i) => {
         const video = f.streams.find((s) => s.type === "VIDEO");

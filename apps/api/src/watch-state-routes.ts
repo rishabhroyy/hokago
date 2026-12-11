@@ -20,15 +20,9 @@ import {
 } from "@hokago/contract/playback";
 import { PlaybackSessionParams } from "@hokago/contract/playback";
 import type { ZodFastifyInstance } from "./fastify-zod.js";
+import { WATCHED_THRESHOLD, mergeImplicitProgress } from "./watch-progress.js";
 
 const db = new PrismaClient();
-
-// Anything past this fraction of the runtime counts as "finished" — matches
-// the industry-standard "credits are rolling" heuristic, not literal 100%.
-// 0.95 = watching through the credits; a few extra seconds past 90% is the
-// difference between "the episode actually ended" and "stopped with scenes
-// left", and the watched mark drives rollover + grayed-out episodes.
-const WATCHED_THRESHOLD = 0.95;
 
 // Watch time credited per heartbeat is position delta — a forward seek between
 // heartbeats would otherwise count as watch time. 10s heartbeats mean any
@@ -60,7 +54,10 @@ export async function registerWatchStateRoutes(app: ZodFastifyInstance): Promise
         where: { id: req.params.sessionId },
         include: { partyMember: true },
       });
-      if (!session) return reply.code(404).send({ error: "session not found" });
+      // A scoped token may only drive its own profile's sessions.
+      if (!session || (req.scopeProfileId && session.profileId !== req.scopeProfileId)) {
+        return reply.code(404).send({ error: "session not found" });
+      }
 
       const { positionMs, durationMs } = req.body;
       const now = new Date();
@@ -82,7 +79,9 @@ export async function registerWatchStateRoutes(app: ZodFastifyInstance): Promise
         fileDurationMs != null && (durationMs == null || Math.abs(durationMs - fileDurationMs) > 60_000)
           ? fileDurationMs
           : durationMs;
-      const watched = trustedDurationMs ? positionMs / trustedDurationMs >= WATCHED_THRESHOLD : false;
+      const reportWatched = trustedDurationMs ? positionMs / trustedDurationMs >= WATCHED_THRESHOLD : false;
+      const crossedThreshold =
+        reportWatched && trustedDurationMs ? session.positionMs / trustedDurationMs < WATCHED_THRESHOLD : false;
 
       // Watch-time credit: delta since the last persisted position, capped so
       // a forward seek between heartbeats doesn't count as watched time.
@@ -91,7 +90,11 @@ export async function registerWatchStateRoutes(app: ZodFastifyInstance): Promise
       const prevState = await db.playbackState.findUnique({
         where: { profileId_mediaItemId: { profileId: session.profileId, mediaItemId: session.mediaItemId } },
       });
-      const completed = watched && !(prevState?.watched ?? false);
+      // No-regress: a heartbeat never un-finishes a watched item (rewatching
+      // from 0 keeps the mark) — see watch-progress.ts.
+      const merged = mergeImplicitProgress(prevState, { positionMs, watched: reportWatched, crossedThreshold });
+      const watched = merged.watched;
+      const completed = merged.completed;
       const day = dayStart(now);
 
       await db.$transaction([
@@ -104,14 +107,14 @@ export async function registerWatchStateRoutes(app: ZodFastifyInstance): Promise
           create: {
             profileId: session.profileId,
             mediaItemId: session.mediaItemId,
-            positionMs,
+            positionMs: merged.positionMs,
             durationMs: trustedDurationMs,
             watched,
             playCount: completed ? 1 : 0,
             lastWatchedAt: completed ? now : null,
           },
           update: {
-            positionMs,
+            positionMs: merged.positionMs,
             durationMs: trustedDurationMs,
             watched,
             ...(completed
@@ -167,7 +170,10 @@ export async function registerWatchStateRoutes(app: ZodFastifyInstance): Promise
         where: { id: req.params.sessionId },
         include: { partyMember: true },
       });
-      if (!session) return reply.code(404).send({ error: "session not found" });
+      // A scoped token may only drive its own profile's sessions.
+      if (!session || (req.scopeProfileId && session.profileId !== req.scopeProfileId)) {
+        return reply.code(404).send({ error: "session not found" });
+      }
 
       // Kills the session's ffmpeg child (if any) and frees its transcode
       // slot — without this every stopped playback leaves ffmpeg running.
@@ -313,9 +319,18 @@ export async function registerWatchStateRoutes(app: ZodFastifyInstance): Promise
       });
       if (!owned) return reply.code(404).send({ error: "profile not found" });
 
+      // Offline replays are implicit progress: a stale "unwatched / 5 min in"
+      // arriving after the item was finished elsewhere must not un-finish it.
+      const prevStates = await db.playbackState.findMany({
+        where: { profileId, mediaItemId: { in: entries.map((e) => e.mediaItemId) } },
+        select: { mediaItemId: true, watched: true, positionMs: true },
+      });
+      const prevById = new Map(prevStates.map((p) => [p.mediaItemId, p]));
       await db.$transaction(
-        entries.map((e) =>
-          db.playbackState.upsert({
+        entries.map((e) => {
+          const prev = prevById.get(e.mediaItemId) ?? null;
+          const merged = mergeImplicitProgress(prev, { positionMs: e.positionMs, watched: e.watched ?? false });
+          return db.playbackState.upsert({
             where: { profileId_mediaItemId: { profileId, mediaItemId: e.mediaItemId } },
             create: {
               profileId,
@@ -327,13 +342,13 @@ export async function registerWatchStateRoutes(app: ZodFastifyInstance): Promise
               lastWatchedAt: e.watched ? (e.lastWatchedAt ?? new Date()) : null,
             },
             update: {
-              positionMs: e.positionMs,
+              positionMs: merged.positionMs,
               ...(e.durationMs !== undefined ? { durationMs: e.durationMs } : {}),
-              ...(e.watched !== undefined ? { watched: e.watched } : {}),
+              ...(e.watched !== undefined ? { watched: merged.watched } : {}),
               ...(e.watched && e.lastWatchedAt !== undefined ? { lastWatchedAt: e.lastWatchedAt } : {}),
             },
-          }),
-        ),
+          });
+        }),
       );
       return { synced: entries.length };
     },

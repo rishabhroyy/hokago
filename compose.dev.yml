@@ -28,3 +28,8 @@ services:
     volumes:
       - ./apps/worker/src:/repo/apps/worker/src
     command: ["sh", "-c", "exec pnpm --filter @hokago/worker dev"]
+
+  hokago-jellyfin:
+    volumes:
+      - ./apps/jellyfin/src:/repo/apps/jellyfin/src
+    command: ["sh", "-c", "exec pnpm --filter @hokago/jellyfin dev"]

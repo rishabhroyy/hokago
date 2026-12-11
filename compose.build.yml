@@ -17,3 +17,9 @@ services:
       context: .
       dockerfile: infra/docker/Dockerfile
       target: runtime
+
+  hokago-jellyfin:
+    build:
+      context: .
+      dockerfile: infra/docker/Dockerfile
+      target: runtime

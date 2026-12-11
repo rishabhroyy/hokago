@@ -74,6 +74,8 @@ export const SessionSummary = z.object({
   createdAt: z.coerce.date(),
   expiresAt: z.coerce.date(),
   revokedAt: z.coerce.date().nullable(),
+  /** Restricted session kind — "jellyfin" for a Jellyfin-client (Infuse) login, null for a normal one. */
+  scope: z.string().nullable().default(null),
 });
 
 export const SessionParams = z.object({ id: z.string() });
@@ -160,5 +162,56 @@ export const InviteResponse = z.object({
   code: z.string(),
   expiresAt: z.coerce.date().nullable(),
 });
+
+// ── Jellyfin compatibility layer (apps/jellyfin) ────────────────────────────
+// The layer is a stateless translator in front of this API. It logs a
+// Jellyfin client (Infuse) in with the account password and gets back a
+// long-lived, revocable, *scoped* opaque token — the Jellyfin AccessToken the
+// client keeps — which it exchanges for short-lived scoped access JWTs. The
+// scope makes the API default-deny every write except playback progress and
+// watched marks, never admin, bound to one profile.
+
+/**
+ * `username` is "alice" (alice's first profile) or "alice/Kids" (that
+ * profile of alice's account) — a Jellyfin user is a hokago profile.
+ * The real client IP travels in `X-Hokago-Client-Ip`, honored only alongside
+ * a matching `X-Hokago-Layer-Secret` (HOKAGO_JELLYFIN_SECRET).
+ */
+export const JellyfinLoginBody = z.object({
+  username: z.string().min(1).max(200),
+  password: z.string(),
+  /** Jellyfin client DeviceId — stable per install; becomes a Device row. */
+  deviceId: z.string().max(200).optional(),
+  /** Jellyfin client Device name, e.g. "Apple TV". */
+  deviceName: z.string().max(200).optional(),
+  /** Jellyfin client name, e.g. "Infuse". */
+  client: z.string().max(100).optional(),
+});
+export type JellyfinLoginBody = z.infer<typeof JellyfinLoginBody>;
+
+export const JellyfinIdentity = z.object({
+  sessionId: z.string(),
+  accountId: z.string(),
+  username: z.string(),
+  profileId: z.string(),
+  profileName: z.string(),
+});
+export type JellyfinIdentity = z.infer<typeof JellyfinIdentity>;
+
+export const JellyfinLoginResponse = JellyfinIdentity.extend({
+  /** Long-lived scoped opaque token (the Jellyfin AccessToken). Never rotates; revocable from the sessions list. */
+  token: z.string(),
+});
+export type JellyfinLoginResponse = z.infer<typeof JellyfinLoginResponse>;
+
+export const JellyfinTokenBody = z.object({ token: z.string().min(1).max(200) });
+export type JellyfinTokenBody = z.infer<typeof JellyfinTokenBody>;
+
+export const JellyfinTokenResponse = JellyfinIdentity.extend({
+  /** Short-lived scoped access JWT (scope + profileId claims). */
+  accessToken: z.string(),
+  expiresInSec: z.number().int(),
+});
+export type JellyfinTokenResponse = z.infer<typeof JellyfinTokenResponse>;
 
 export const ErrorResponse = z.object({ error: z.string() });

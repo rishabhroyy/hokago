@@ -17,6 +17,7 @@
     "./watch-party": "./dist/watch-party.js",
     "./metadata": "./dist/metadata.js",
     "./acquire": "./dist/acquire.js",
+    "./catalog": "./dist/catalog.js",
     "./openapi": "./dist/openapi.js",
     "./client": "./dist/client.js"
   },

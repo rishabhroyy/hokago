@@ -32,6 +32,10 @@ export interface OfflineEntry {
   kind: "MOVIE" | "SERIES" | "EPISODE";
   /** Episode title/label (e.g. "Episode 3") for a series download. */
   subtitle?: string;
+  /** The show an episode (or show-scoped movie) belongs to — Downloads groups by it. */
+  seriesId?: string;
+  seasonNumber?: number | null;
+  episodeNumber?: number | null;
   posterUrl?: string;
   backdropUrl?: string;
   durationMs: number | null;
@@ -81,6 +85,37 @@ export function offlineEntries(): OfflineEntry[] {
 
 export function offlineEntry(downloadId: string): OfflineEntry | null {
   return readManifest()[downloadId] ?? null;
+}
+
+/** The saved copy of a file, if this browser has one — the player prefers it over streaming. */
+export function entryForFile(mediaFileId: string): OfflineEntry | null {
+  return Object.values(readManifest()).find((e) => e.mediaFileId === mediaFileId) ?? null;
+}
+
+// ── Artwork for offline ─────────────────────────────────────────────────────
+// Posters/stills of saved titles live in a Cache Storage bucket the service
+// worker falls back to when /artwork can't be reached (sw.js). Same origin,
+// fetched once — never a hotlink.
+
+export const ARTWORK_CACHE = "hokago-artwork";
+
+export function artworkOf(e: Pick<OfflineEntry, "posterUrl" | "backdropUrl">): string[] {
+  return [e.posterUrl, e.backdropUrl].filter((u): u is string => !!u);
+}
+
+export async function cacheArtwork(urls: string[]): Promise<void> {
+  if (!("caches" in self)) return;
+  const cache = await caches.open(ARTWORK_CACHE);
+  await Promise.all(urls.map((u) => cache.add(u).catch(() => {})));
+}
+
+/** Drop cached artwork no saved title references anymore. */
+export async function pruneArtwork(keep: Set<string>): Promise<void> {
+  if (!("caches" in self)) return;
+  const cache = await caches.open(ARTWORK_CACHE);
+  for (const req of await cache.keys()) {
+    if (!keep.has(new URL(req.url).pathname + new URL(req.url).search)) await cache.delete(req);
+  }
 }
 
 export function removeOfflineEntry(downloadId: string): void {

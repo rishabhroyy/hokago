@@ -16,8 +16,11 @@
  *  - UI fonts (/fonts list + /fonts/<hash> files): the self-hosted fonts
  *    the app and subtitles render with. Files are hash-addressed and
  *    immutable → cache first; the list → network first, cache fallback.
- *  - everything else — API, media, artwork, /health, download artifacts —
- *    is never touched: straight to the network, never cached.
+ *  - artwork: network as usual; only when that fails, the copy the page
+ *    saved into `hokago-artwork` for a downloaded title (offline.ts) — so
+ *    posters still show offline. The SW never adds to that cache itself.
+ *  - everything else — API, media, /health, download artifacts — is never
+ *    touched: straight to the network, never cached.
  *
  * Every response served from a cache gets COOP/COEP re-applied: JASSUB needs
  * a cross-origin-isolated page (SharedArrayBuffer), and a document the SW
@@ -28,6 +31,7 @@ const VERSION = "__VERSION__";
 const PRECACHE = __PRECACHE__;
 const SHELL = `hokago-shell-${VERSION}`;
 const FONTS = "hokago-fonts";
+const ARTWORK = "hokago-artwork";
 const NAV_TIMEOUT_MS = 5000;
 const PRECACHED = new Set(PRECACHE);
 
@@ -121,6 +125,16 @@ async function fontList(request) {
   }
 }
 
+async function artwork(request) {
+  try {
+    return await fetch(request);
+  } catch (err) {
+    const hit = await caches.match(request, { cacheName: ARTWORK });
+    if (hit) return isolated(hit);
+    throw err;
+  }
+}
+
 self.addEventListener("fetch", (event) => {
   const request = event.request;
   if (request.method !== "GET") return;
@@ -131,5 +145,6 @@ self.addEventListener("fetch", (event) => {
   if (PRECACHED.has(url.pathname)) return event.respondWith(cacheFirst(request, SHELL));
   if (url.pathname === "/fonts") return event.respondWith(fontList(request));
   if (/^\/fonts\/[^/]+$/.test(url.pathname)) return event.respondWith(cacheFirst(request, FONTS));
-  // API, media, artwork, downloads: not ours to cache.
+  if (url.pathname.startsWith("/artwork/")) return event.respondWith(artwork(request));
+  // API, media, downloads: not ours to cache.
 });

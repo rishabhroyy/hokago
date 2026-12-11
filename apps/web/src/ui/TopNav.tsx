@@ -65,7 +65,7 @@ export function TopNav() {
   const reduced = useReducedMotion();
   const downloads = canDownload();
 
-  if (route.view === "player" || route.view === "offlineWatch" || route.view === "login") return null;
+  if (route.view === "player" || route.view === "login") return null;
 
   const go = (path: string, e: React.MouseEvent<HTMLElement>) => {
     s.select();

@@ -7,8 +7,7 @@ export type Route =
   | { view: "player"; mediaFileId: string; mediaItemId: string; profileId: string; audioStreamIndex: number | null }
   | { view: "party"; code: string | null }
   | { view: "prefs" }
-  | { view: "downloads" }
-  | { view: "offlineWatch"; downloadId: string; profileId: string }
+  | { view: "downloads"; seriesId: string | null }
   | { view: "search"; q: string | null }
   | { view: "admin" }
   | { view: "login" }
@@ -23,12 +22,11 @@ function parse(pathname: string, search: string): Route {
   if (parts[0] === "setup") return { view: "setup" };
   if (parts[0] === "admin") return { view: "admin" };
   if (parts[0] === "prefs") return { view: "prefs" };
-  if (parts[0] === "downloads") return { view: "downloads" };
-  if (parts[0] === "offline" && parts[1] === "watch" && parts[2]) {
-    return { view: "offlineWatch", downloadId: parts[2], profileId: q.get("profileId") ?? "dev" };
-  }
-  // The old standalone offline library is Downloads now; keep the URL working.
-  if (parts[0] === "offline") return { view: "downloads" };
+  // /downloads/show/<id>: one show's downloaded episodes. ("show/" keeps it
+  // clear of the API's GET /downloads/:id.)
+  if (parts[0] === "downloads") return { view: "downloads", seriesId: parts[1] === "show" && parts[2] ? parts[2] : null };
+  // The old offline library and offline player are Downloads + the real player now.
+  if (parts[0] === "offline") return { view: "downloads", seriesId: null };
   if (parts[0] === "search") return { view: "search", q: q.get("q") };
   if (parts[0] === "party" && !parts[1]) return { view: "party", code: null };
   if (parts[0] === "party" && parts[1]) return { view: "party", code: parts[1] };
@@ -54,8 +52,7 @@ export const paths = {
   setup: () => "/setup",
   admin: () => "/admin",
   prefs: () => "/prefs",
-  downloads: () => "/downloads",
-  offlineWatch: (downloadId: string, profileId: string) => `/offline/watch/${downloadId}?profileId=${profileId}`,
+  downloads: (seriesId?: string | null) => (seriesId ? `/downloads/show/${seriesId}` : "/downloads"),
   search: (query?: string) => (query ? `/search?q=${encodeURIComponent(query)}` : "/search"),
   library: (id: string) => `/library/${id}`,
   detail: (id: string) => `/title/${id}`,

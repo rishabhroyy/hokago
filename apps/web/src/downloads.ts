@@ -12,9 +12,10 @@
  * on disk. Live progress for the UI comes from useDownloadActivity().
  */
 import { useSyncExternalStore } from "react";
+import type { EpisodeCard } from "@hokago/contract/browse";
 import type { DownloadArtifactManifest, DownloadInfo } from "@hokago/contract/downloads";
 import { api, storeDeviceId } from "./api-client";
-import { fetchMediaItemDetail } from "./browse-api";
+import { fetchMediaItemDetail, keepDetailOffline, pruneDetailSnapshots, type MediaItemDetail } from "./browse-api";
 import { BROWSER_DEVICE_PROFILE } from "./device-profile";
 import { ensureDeviceRegistered } from "./device";
 import {
@@ -25,7 +26,17 @@ import {
   type DownloadQuality,
 } from "./download-logic";
 import { maybeShowInstallPrompt } from "./install-prompt";
-import { clearOfflineEntries, offlineEntries, recordOfflineEntry, removeOfflineEntry, type OfflineEntry, type OfflineSubtitle } from "./offline";
+import {
+  artworkOf,
+  cacheArtwork,
+  clearOfflineEntries,
+  offlineEntries,
+  pruneArtwork,
+  recordOfflineEntry,
+  removeOfflineEntry,
+  type OfflineEntry,
+  type OfflineSubtitle,
+} from "./offline";
 import { listLocal, opfsSupported, removeAllFiles, removeFiles, requestPersistence, saveFiles, storageEstimate, type FileSpec } from "./opfs";
 
 export type { DownloadQuality };
@@ -80,9 +91,57 @@ export function onLibraryChange(cb: () => void): () => void {
   return () => libraryListeners.delete(cb);
 }
 const libraryListeners = new Set<() => void>();
+let libraryVersion = 0;
 const libraryChanged = () => {
+  libraryVersion++;
   for (const l of libraryListeners) l();
 };
+
+/** Re-renders whenever a download lands, is cancelled or removed. */
+export function useLibraryVersion(): number {
+  return useSyncExternalStore(
+    (cb) => {
+      libraryListeners.add(cb);
+      return () => libraryListeners.delete(cb);
+    },
+    () => libraryVersion,
+  );
+}
+
+let downloadedCache: { version: number; ids: Set<string> } | null = null;
+/** Item ids with a saved copy here — the item itself and, for episodes, its show. */
+export function useDownloadedIds(): Set<string> {
+  const version = useLibraryVersion();
+  if (downloadedCache?.version !== version) {
+    const ids = new Set<string>();
+    for (const e of offlineEntries()) {
+      ids.add(e.mediaItemId);
+      if (e.seriesId) ids.add(e.seriesId);
+    }
+    downloadedCache = { version, ids };
+  }
+  return downloadedCache.ids;
+}
+
+export type DownloadState =
+  | { status: "none" }
+  | { status: "preparing" | "saving"; downloadId: string; pct: number }
+  | { status: "error"; downloadId: string; error: string }
+  | { status: "saved"; entry: OfflineEntry };
+
+/** Where one file stands on this device — drives every download button. */
+export function useDownloadState(mediaFileId: string | null): DownloadState {
+  const all = useDownloadActivity();
+  useLibraryVersion();
+  if (!mediaFileId) return { status: "none" };
+  const entry = offlineEntries().find((e) => e.mediaFileId === mediaFileId);
+  if (entry) return { status: "saved", entry };
+  const a = Object.values(all).find((x) => x.mediaFileId === mediaFileId);
+  if (!a) return { status: "none" };
+  if (a.phase === "error") return { status: "error", downloadId: a.downloadId, error: a.error ?? "download stopped" };
+  const pct = a.total > 0 ? Math.min(100, Math.round((a.received / a.total) * 100)) : 0;
+  return { status: a.phase === "saving" ? "saving" : "preparing", downloadId: a.downloadId, pct };
+}
 
 // ── pending jobs (survive reloads) ──────────────────────────────────────────
 
@@ -111,6 +170,23 @@ function setPending(id: string, meta: EntryMeta | null): void {
 
 export function pendingDownloads(): EntryMeta[] {
   return Object.values(readPending());
+}
+
+/** Display metadata of a job still in flight (null once saved or gone). */
+export function pendingMeta(downloadId: string): EntryMeta | null {
+  return readPending()[downloadId] ?? null;
+}
+
+// ── quality preference ──────────────────────────────────────────────────────
+
+const QUALITY_KEY = "hokago_download_quality";
+
+export function downloadQualityPref(): DownloadQuality | null {
+  return (localStorage.getItem(QUALITY_KEY) as DownloadQuality | null) ?? null;
+}
+
+export function setDownloadQualityPref(q: DownloadQuality): void {
+  localStorage.setItem(QUALITY_KEY, q);
 }
 
 // ── options for a file ──────────────────────────────────────────────────────
@@ -180,7 +256,62 @@ export async function startDownload(opts: {
   };
   setPending(data.id, meta);
   void runJob(meta);
+  libraryChanged();
+  // The title's page and artwork must open with no server later.
+  void keepDetailOffline(opts.mediaItemId, meta.profileId);
+  if (meta.seriesId) void keepDetailOffline(meta.seriesId, meta.profileId);
+  void cacheArtwork(artworkOf(meta));
   return { downloadId: data.id };
+}
+
+/**
+ * Download a movie, or one episode of a show (`ep`), at the remembered
+ * quality (or `quality`, which becomes the new default).
+ */
+export async function downloadItem(
+  item: MediaItemDetail,
+  ep: EpisodeCard | null,
+  profileId: string | null,
+  quality?: DownloadQuality,
+): Promise<{ downloadId: string } | { error: string }> {
+  const mediaItemId = ep?.id ?? item.id;
+  const mediaFileId = ep ? ep.mediaFileId : item.mediaFileId;
+  if (!mediaFileId) return { error: "nothing to download yet" };
+  const options = await fetchDownloadOptions(mediaItemId, mediaFileId).catch(() => null);
+  if (!options || options.qualities.length === 0) return { error: "this can't be downloaded in this browser" };
+  if (quality) setDownloadQualityPref(quality);
+  const pref = quality ?? downloadQualityPref();
+  const chosen = pref && options.qualities.includes(pref) ? pref : options.qualities[0];
+  return startDownload({
+    mediaItemId,
+    mediaFileId,
+    quality: chosen,
+    subtitleTrackIds: options.subtitleTrackIds,
+    meta: {
+      profileId,
+      title: item.title,
+      kind: ep ? (ep.kind === "MOVIE" ? "MOVIE" : "EPISODE") : "MOVIE",
+      subtitle: ep?.title,
+      seriesId: ep ? item.id : undefined,
+      seasonNumber: ep?.seasonNumber ?? null,
+      episodeNumber: ep?.episodeNumber ?? null,
+      posterUrl: item.posterUrl ?? undefined,
+      // An episode's own still, else the title's backdrop.
+      backdropUrl: (ep ? ep.posterUrl : item.backdropUrl) ?? undefined,
+      durationMs: ep?.runtimeMs ?? null,
+    },
+  });
+}
+
+/** Everything in `items` not already saved or on its way — one after another, so the server queue stays fair. */
+export async function downloadMany(item: MediaItemDetail, eps: EpisodeCard[], profileId: string | null): Promise<string | null> {
+  const busy = new Set([...offlineEntries().map((e) => e.mediaFileId), ...pendingDownloads().map((m) => m.mediaFileId)]);
+  for (const ep of eps) {
+    if (!ep.mediaFileId || busy.has(ep.mediaFileId)) continue;
+    const res = await downloadItem(item, ep, profileId);
+    if ("error" in res) return res.error;
+  }
+  return null;
 }
 
 const POLL_MS = 2000;
@@ -359,6 +490,7 @@ export async function cancelDownload(downloadId: string): Promise<void> {
   await removeFiles(downloadId);
   await deleteServerRow(downloadId);
   libraryChanged();
+  pruneOfflineExtras();
 }
 
 /** Remove a download everywhere: OPFS files, the offline entry, and the server row (best-effort offline). */
@@ -370,6 +502,14 @@ export async function removeDownload(downloadId: string): Promise<void> {
   await removeFiles(downloadId);
   await deleteServerRow(downloadId);
   libraryChanged();
+  pruneOfflineExtras();
+}
+
+/** Detail snapshots + cached artwork nothing on this device needs anymore. */
+function pruneOfflineExtras(): void {
+  const kept = [...offlineEntries(), ...pendingDownloads()];
+  pruneDetailSnapshots(new Set(kept.flatMap((e) => [e.mediaItemId, ...(e.seriesId ? [e.seriesId] : [])])));
+  void pruneArtwork(new Set(kept.flatMap(artworkOf)));
 }
 
 /** Everything in this browser, plus the given server rows (this device's). */
@@ -384,6 +524,7 @@ export async function removeAllDownloads(serverIds: string[]): Promise<void> {
   await removeAllFiles();
   await Promise.all([...ids].map(deleteServerRow));
   libraryChanged();
+  pruneOfflineExtras();
 }
 
 /**

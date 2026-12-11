@@ -5,8 +5,9 @@ import { api } from "../api-client";
 import { useProfileId, useIsAdmin } from "../profile";
 import { adminApi } from "../admin-api";
 import { paths, useRouter } from "../router";
-import { canDownload } from "../downloads";
-import { DownloadControl } from "./DownloadControl";
+import { canDownload, useDownloadedIds } from "../downloads";
+import { EpisodeDownloadButton, SeasonDownloadButton, TitleDownloadButton } from "../ui/DownloadButtons";
+import { useOnline } from "../useConnectivity";
 import { Icon } from "../ui/icons";
 import { HUE_CLASS, hueFor, iconFor, type TileItem } from "../ui/Tile";
 import { Row } from "../ui/Row";
@@ -53,6 +54,7 @@ function SeasonGrid({
   onParty,
   onContextMenu,
   label,
+  downloads,
 }: {
   season: number | null;
   eps: EpisodeCard[];
@@ -60,22 +62,30 @@ function SeasonGrid({
   onParty?: (ep: EpisodeCard, el: HTMLElement) => void;
   onContextMenu?: (ep: EpisodeCard, x: number, y: number) => void;
   label?: string;
+  /** Per-episode + whole-season download controls (when this browser can save). */
+  downloads?: { item: MediaItemDetail; profileId: string | null } | null;
 }) {
   const s = useWiiSound();
   const gridRef = useRef<HTMLDivElement>(null);
   useStaggerEntrance(gridRef, [eps]);
+  const online = useOnline();
+  const downloaded = useDownloadedIds();
 
   return (
     <div>
       <h3 className="mb-[18px] mt-9 flex items-baseline gap-3 font-display text-section font-bold tracking-[0.01em]">
         {label ?? seasonLabel(season)}
         <span className="count !ml-0">{eps.length}</span>
+        {downloads && online && <SeasonDownloadButton item={downloads.item} eps={eps} profileId={downloads.profileId} />}
       </h3>
       <div ref={gridRef} className="grid gap-x-[20px] gap-y-7" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(230px, 1fr))" }}>
-        {eps.map((ep) => (
+        {eps.map((ep) => {
+          // Offline, only what's on this device can play.
+          const unavailable = !online && !downloaded.has(ep.id);
+          return (
+          <div key={ep.id} className={`relative ${unavailable ? "pointer-events-none opacity-40" : ""}`}>
           <button
-            key={ep.id}
-            className="group cursor-pointer text-left transition-transform duration-200 ease-snap hover:-translate-y-1.5 active:scale-[.98]"
+            className="group w-full cursor-pointer text-left transition-transform duration-200 ease-snap hover:-translate-y-1.5 active:scale-[.98]"
             onPointerEnter={() => s.hover()}
             onContextMenu={(e) => {
               e.preventDefault();
@@ -124,7 +134,7 @@ function SeasonGrid({
                   <span className="pointer-events-none flex h-12 w-12 items-center justify-center rounded-full wii-btn text-white shadow-btn-blue">
                     <Icon name="play" className="ml-0.5 h-5 w-5" />
                   </span>
-                  {onParty && ep.mediaFileId && (
+                  {onParty && online && ep.mediaFileId && (
                     <span
                       title="Watch party — invite friends"
                       className="pointer-events-auto flex h-12 w-12 cursor-pointer items-center justify-center rounded-full bg-ink text-white shadow-btn-ink transition-transform duration-150 ease-snap hover:scale-110 active:scale-92"
@@ -139,11 +149,18 @@ function SeasonGrid({
                 </span>
               </div>
             </div>
-            <div className={`mt-2.5 overflow-hidden text-ellipsis whitespace-nowrap px-1 text-card-title font-bold transition-colors group-hover:text-wii-deep ${ep.watched ? "text-ink-3" : "text-ink"}`} title={ep.title}>
+            <div className={`mt-2.5 overflow-hidden text-ellipsis whitespace-nowrap px-1 text-card-title font-bold transition-colors group-hover:text-wii-deep ${downloads ? "pr-10" : ""} ${ep.watched ? "text-ink-3" : "text-ink"}`} title={ep.title}>
               {ep.title}
             </div>
           </button>
-        ))}
+          {downloads && (online || downloaded.has(ep.id)) && (
+            <span className="absolute -bottom-2 right-0">
+              <EpisodeDownloadButton item={downloads.item} ep={ep} profileId={downloads.profileId} />
+            </span>
+          )}
+          </div>
+          );
+        })}
       </div>
     </div>
   );
@@ -219,6 +236,8 @@ export function DetailView({ itemId }: { itemId: string }) {
   const [menu, setMenu] = useState<{ x: number; y: number; ep: EpisodeCard } | null>(null);
   const [titleMenu, setTitleMenu] = useState<{ x: number; y: number } | null>(null);
   const [fixOpen, setFixOpen] = useState(false);
+  const online = useOnline();
+  const downloaded = useDownloadedIds();
 
   useEffect(() => {
     if (!profileId) return;
@@ -251,15 +270,17 @@ export function DetailView({ itemId }: { itemId: string }) {
   // (Continue), else the first unwatched one, else (everything watched) the
   // first episode again for a rewatch. A series with no episodes falls back to
   // its first show-scoped movie.
-  const seriesEpisodes = item.episodes;
+  // Offline, the hero targets only what's on this device.
+  const seriesEpisodes = online ? item.episodes : item.episodes.filter((e) => downloaded.has(e.id));
   const nextEpisode =
     seriesEpisodes.find((e) => !e.watched && e.positionMs > 0) ??
     seriesEpisodes.find((e) => !e.watched) ??
     seriesEpisodes[0] ??
-    item.movies[0] ??
+    (online ? item.movies : item.movies.filter((e) => downloaded.has(e.id)))[0] ??
     null;
   const isContinue = nextEpisode !== null && !nextEpisode.watched && nextEpisode.positionMs > 0;
-  const playMediaFileId = item.kind === "SERIES" ? (nextEpisode?.mediaFileId ?? null) : item.mediaFileId;
+  const playMediaFileId =
+    item.kind === "SERIES" ? (nextEpisode?.mediaFileId ?? null) : online || downloaded.has(item.id) ? item.mediaFileId : null;
   const playMediaItemId = item.kind === "SERIES" ? (nextEpisode?.id ?? null) : item.id;
 
   const openEpisode = (ep: EpisodeCard, el: HTMLElement) => {
@@ -428,7 +449,7 @@ export function DetailView({ itemId }: { itemId: string }) {
                     {(item.bitrateKbps / 1000).toFixed(1)} Mbps
                   </span>
                 )}
-                {(item.kind === "MOVIE" || item.kind === "SERIES") && (
+                {online && (item.kind === "MOVIE" || item.kind === "SERIES") && (
                   <button
                     className="flex items-center gap-1 transition-colors hover:text-wii-deep"
                     onClick={() => {
@@ -461,17 +482,14 @@ export function DetailView({ itemId }: { itemId: string }) {
                           : `${isContinue ? "Continue" : "Play"} S${nextEpisode?.seasonNumber ?? 1} E${nextEpisode?.episodeNumber ?? 1}`
                         : "Play"}
                     </button>
-                    <button className="btn btn-ghost" onClick={(e) => startPartyFor(nextEpisode ?? item, e.currentTarget, e.clientX, e.clientY)}>
-                      <Icon name="users" className="h-4 w-4" />
-                      Watch party
-                    </button>
-                    {canDownload() && playMediaItemId && (
-                      <DownloadControl
-                        item={item}
-                        mediaItemId={playMediaItemId}
-                        mediaFileId={playMediaFileId}
-                        profileId={profileId}
-                      />
+                    {online && (
+                      <button className="btn btn-ghost" onClick={(e) => startPartyFor(nextEpisode ?? item, e.currentTarget, e.clientX, e.clientY)}>
+                        <Icon name="users" className="h-4 w-4" />
+                        Watch party
+                      </button>
+                    )}
+                    {canDownload() && item.kind === "MOVIE" && (online || downloaded.has(item.id)) && (
+                      <TitleDownloadButton item={item} profileId={profileId} />
                     )}
                   </>
                 )}
@@ -526,6 +544,7 @@ export function DetailView({ itemId }: { itemId: string }) {
               onOpen={openEpisode}
               onParty={(ep, el) => startPartyFor(ep, el, el.getBoundingClientRect().left + el.getBoundingClientRect().width / 2, el.getBoundingClientRect().top + el.getBoundingClientRect().height / 2)}
               onContextMenu={(ep, x, y) => setMenu({ x, y, ep })}
+              downloads={canDownload() ? { item, profileId } : null}
             />
           ))}
 
@@ -537,12 +556,13 @@ export function DetailView({ itemId }: { itemId: string }) {
               onOpen={openEpisode}
               onParty={(ep, el) => startPartyFor(ep, el, el.getBoundingClientRect().left + el.getBoundingClientRect().width / 2, el.getBoundingClientRect().top + el.getBoundingClientRect().height / 2)}
               onContextMenu={(ep, x, y) => setMenu({ x, y, ep })}
+              downloads={canDownload() ? { item, profileId } : null}
             />
           )}
         </div>
       </div>
 
-      {item.collections.map((collection) => (
+      {online && item.collections.map((collection) => (
         <Row
           key={collection.id}
           title={collection.name}

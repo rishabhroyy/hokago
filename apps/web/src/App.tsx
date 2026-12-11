@@ -14,11 +14,10 @@ import { SearchView } from "./views/SearchView";
 import { PartyView } from "./views/PartyView";
 import { NotFoundView } from "./views/NotFoundView";
 import { DownloadsView } from "./views/DownloadsView";
-import { OfflineWatchPage } from "./views/OfflineWatchPage";
 import { WatchPage } from "./WatchPage";
 import { AdminView } from "./admin/AdminView";
 import { getSetupState } from "./setup-state";
-import { useConnectivity } from "./useConnectivity";
+import { useConnectivity, useOnline } from "./useConnectivity";
 import { useProfileId } from "./profile";
 import { Icon } from "./ui/icons";
 import { hideSplashUnlessHeld } from "./splash";
@@ -26,6 +25,12 @@ import { InstallPrompt } from "./ui/InstallPrompt";
 
 function Shell() {
   const { route } = useRouter();
+  const online = useOnline();
+  // Offline, browsing has nothing to show — home, libraries and search open
+  // your downloads instead (title pages of downloaded things still work).
+  if (!online && (route.view === "home" || route.view === "library" || route.view === "search")) {
+    return <ShellRoutes route={{ view: "downloads", seriesId: null }} />;
+  }
   return <ShellRoutes route={route} />;
 }
 
@@ -53,9 +58,7 @@ function ShellRoutes({ route }: { route: Route }) {
     case "prefs":
       return <PrefsView />;
     case "downloads":
-      return <DownloadsView />;
-    case "offlineWatch":
-      return <OfflineWatchPage downloadId={route.downloadId} profileId={route.profileId} />;
+      return <DownloadsView seriesId={route.seriesId} />;
     case "search":
       return <SearchView initialQuery={route.q} />;
     case "party":
@@ -84,7 +87,7 @@ function Chrome() {
     <>
       {route.view !== "admin" && route.view !== "player" && <Backdrop />}
       {route.view !== "admin" && !signedOut && <TopNav />}
-      {!online && route.view !== "downloads" && route.view !== "offlineWatch" && route.view !== "admin" && (
+      {!online && !["downloads", "home", "library", "search", "player", "admin"].includes(route.view) && (
         <OfflineBanner />
       )}
       {justReconnected && route.view !== "admin" && (
@@ -108,7 +111,7 @@ function OfflineBanner() {
       className="fixed inset-x-0 top-0 z-40 flex items-center justify-center gap-2 bg-amber-500/90 px-4 pb-2 pt-[calc(var(--hokago-safe-top)+0.5rem)] text-small font-bold text-black shadow-panel backdrop-blur"
     >
       <Icon name="wifi-off" className="h-3.5 w-3.5" />
-      server unreachable — your downloads still play
+      You're offline — your downloads still play
     </button>
   );
 }

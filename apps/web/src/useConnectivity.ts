@@ -1,5 +1,30 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { clearDetailCache } from "./browse-api";
 import { flushWatchSync } from "./offline";
+
+// App-wide mirror of the state below, for views that only need to read it.
+let onlineNow = navigator.onLine !== false;
+const onlineListeners = new Set<() => void>();
+function publish(next: boolean): void {
+  if (next === onlineNow) return;
+  onlineNow = next;
+  for (const l of onlineListeners) l();
+}
+
+/** Whether the server is reachable right now (owned by useConnectivity in the app chrome). */
+export function useOnline(): boolean {
+  return useSyncExternalStore(
+    (cb) => {
+      onlineListeners.add(cb);
+      return () => onlineListeners.delete(cb);
+    },
+    () => onlineNow,
+  );
+}
+
+export function isOnline(): boolean {
+  return onlineNow;
+}
 
 /**
  * Online/offline tracking for the whole app. Two signals:
@@ -21,14 +46,17 @@ export function useConnectivity(profileId: string | null) {
       setJustReconnected(true);
       setTimeout(() => setJustReconnected(false), 4000);
     }
+    if (!onlineRef.current) clearDetailCache(); // offline snapshots → fresh server data
     onlineRef.current = true;
     setOnline(true);
+    publish(true);
     flushWatchSync(profileRef.current).catch(() => {});
   }, []);
 
   const markOffline = useCallback(() => {
     onlineRef.current = false;
     setOnline(false);
+    publish(false);
   }, []);
 
   // Link-level changes.

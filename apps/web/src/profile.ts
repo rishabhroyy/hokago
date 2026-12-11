@@ -11,6 +11,17 @@ export interface PrimaryProfile {
 // the frontend) — every view just operates as the account's first profile.
 let cached: Promise<PrimaryProfile | null> | null = null;
 
+// Last profile the server named — offline there's no /profiles, and every
+// view keyed on the profile (title pages, downloads) must still open.
+const LAST_KEY = "hokago_last_profile";
+function lastKnown(): PrimaryProfile | null {
+  try {
+    return JSON.parse(localStorage.getItem(LAST_KEY) ?? "null") as PrimaryProfile | null;
+  } catch {
+    return null;
+  }
+}
+
 const listeners = new Set<() => void>();
 
 export function getPrimaryProfile(): Promise<PrimaryProfile | null> {
@@ -19,12 +30,15 @@ export function getPrimaryProfile(): Promise<PrimaryProfile | null> {
       .GET("/profiles")
       .then(({ data }) => {
         const p = data?.[0];
-        return p ? { id: p.id, name: p.name, avatarPath: p.avatarPath ?? null } : null;
+        const profile = p ? { id: p.id, name: p.name, avatarPath: p.avatarPath ?? null } : null;
+        if (profile) localStorage.setItem(LAST_KEY, JSON.stringify(profile));
+        return profile;
       })
       .catch(() => {
-        // Unreachable server (offline): don't pin "no profile" for the session — retry on the next ask.
+        // Unreachable server (offline): don't pin it for the session — retry
+        // on the next ask — but carry on as the last profile we knew.
         cached = null;
-        return null;
+        return lastKnown();
       });
   }
   return cached;

@@ -135,6 +135,7 @@ export function clearAuth(): void {
   erase(ACCESS_KEY);
   erase(REFRESH_KEY);
   erase(DEVICE_KEY);
+  erase("hokago_last_profile"); // profile.ts's offline fallback
   clearAccessCookie();
 }
 

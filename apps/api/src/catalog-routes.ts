@@ -17,7 +17,7 @@ import {
 import { normalizeContainer } from "@hokago/ffmpeg/device-profile";
 import type { ZodFastifyInstance } from "./fastify-zod.js";
 import { loadContinueWatching } from "./continue-watching.js";
-import { loadItemFiles, type ItemFile } from "./item-files.js";
+import { loadItemFiles, loadFilesForItems, type ItemFile } from "./item-files.js";
 
 const db = new PrismaClient();
 
@@ -287,6 +287,13 @@ function toSource(f: ItemFile, i: number): CatalogMediaSource {
   };
 }
 
+/** Attach media sources (one bulk query) to the leaf items of a page. */
+async function withSources(items: CatalogItem[]): Promise<CatalogItem[]> {
+  const leafIds = items.filter((i) => i.kind === "MOVIE" || i.kind === "EPISODE").map((i) => i.id);
+  const files = await loadFilesForItems(db, leafIds);
+  return items.map((i) => ({ ...i, sources: (files.get(i.id) ?? []).map(toSource) }));
+}
+
 /**
  * Watch data is per-profile: a profileId the caller's account doesn't own is
  * treated as absent (same rule as /media-items/:id). Scoped tokens are
@@ -317,7 +324,8 @@ export async function registerCatalogRoutes(app: ZodFastifyInstance): Promise<vo
           take: q.limit,
         }),
       ]);
-      return { total, items: await toCatalogItems(rows, profileId) };
+      const items = await toCatalogItems(rows, profileId);
+      return { total, items: q.sources ? await withSources(items) : items };
     },
   );
 
@@ -370,7 +378,7 @@ export async function registerCatalogRoutes(app: ZodFastifyInstance): Promise<vo
         if (ids.length >= limit) break;
       }
       const items = await itemsByIds(ids, profileId);
-      return { items, total: items.length };
+      return { items: req.query.sources ? await withSources(items) : items, total: items.length };
     },
   );
 
@@ -387,7 +395,8 @@ export async function registerCatalogRoutes(app: ZodFastifyInstance): Promise<vo
         (e) => !e.upNext && e.positionMs > 0 && (!kinds?.length || kinds.includes(e.mediaItem.kind)),
       );
       const page = entries.slice(req.query.offset, req.query.offset + req.query.limit);
-      return { items: await itemsByIds(page.map((e) => e.mediaItem.id), profileId), total: entries.length };
+      const items = await itemsByIds(page.map((e) => e.mediaItem.id), profileId);
+      return { items: req.query.sources ? await withSources(items) : items, total: entries.length };
     },
   );
 
@@ -400,7 +409,8 @@ export async function registerCatalogRoutes(app: ZodFastifyInstance): Promise<vo
       const entries = (await loadContinueWatching(db, profileId)).filter((e) => e.mediaItem.kind === "EPISODE");
       let items = await itemsByIds(entries.map((e) => e.mediaItem.id), profileId);
       if (req.query.seriesId) items = items.filter((i) => i.seriesId === req.query.seriesId);
-      return { items: items.slice(req.query.offset, req.query.offset + req.query.limit), total: items.length };
+      const page = items.slice(req.query.offset, req.query.offset + req.query.limit);
+      return { items: req.query.sources ? await withSources(page) : page, total: items.length };
     },
   );
 }

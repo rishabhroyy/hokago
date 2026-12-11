@@ -4,7 +4,7 @@ import { itemDto, mediaSourceDto, userDataDto, externalSubtitleAt, artworkFor, l
 import { userDto, jellyfinUserName } from "./user-dto.js";
 import { mapItemsQuery, parseKinds } from "./items-query.js";
 import { toJellyfinId } from "./ids.js";
-import type { CatalogItem, CatalogMediaSource } from "./wire.js";
+import type { CatalogItem, CatalogMediaSource, LibrarySummary } from "./wire.js";
 
 const SERVER = "a".repeat(32);
 const LIB = "11111111-1111-1111-1111-111111111111";
@@ -162,9 +162,11 @@ test("image selection", () => {
 });
 
 test("library view + user policy", () => {
-  const v = libraryViewDto({ id: LIB, name: "Anime", contentProfile: "ANIME", mediaKinds: ["SERIES", "MOVIE"] }, SERVER);
+  const lib = { id: LIB, name: "Anime", contentProfile: "ANIME", mediaKinds: ["MOVIE", "SERIES", "SEASON", "EPISODE"] } as LibrarySummary;
+  const v = libraryViewDto(lib, SERVER, { movies: 3, series: 40 });
   assert.equal(v.Type, "CollectionFolder");
   assert.equal(v.CollectionType, "tvshows");
+  assert.equal(libraryViewDto(lib, SERVER, { movies: 12, series: 0 }).CollectionType, "movies");
   const u = userDto({ username: "alice", profileId: SERIES, profileName: "Kids" }, SERVER);
   assert.equal(u.Name, "alice/Kids");
   assert.equal(u.Id, toJellyfinId(SERIES));

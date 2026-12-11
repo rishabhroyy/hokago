@@ -339,11 +339,22 @@ export function genreId(name: string): string {
   return lanes.map((n) => n.toString(16).padStart(8, "0")).join("");
 }
 
-export function collectionType(lib: Pick<LibrarySummary, "mediaKinds">): "movies" | "tvshows" {
-  return lib.mediaKinds.includes("SERIES") ? "tvshows" : "movies";
+/**
+ * Jellyfin libraries are typed; hokago libraries may hold anything (every
+ * library lists all kinds by default). Type a view by what it actually
+ * holds at the top level — whichever of movies/shows dominates — so Infuse
+ * picks the right presentation; ties and empty libraries read as shows.
+ */
+export function collectionType(counts: { movies: number; series: number }): "movies" | "tvshows" {
+  return counts.movies > counts.series ? "movies" : "tvshows";
 }
 
-export function libraryViewDto(lib: LibrarySummary, serverId: string, primaryTag?: string): JfBaseItem {
+export function libraryViewDto(
+  lib: LibrarySummary,
+  serverId: string,
+  counts: { movies: number; series: number },
+  primaryTag?: string,
+): JfBaseItem {
   const id = toJellyfinId(lib.id);
   return {
     Id: id,
@@ -351,7 +362,7 @@ export function libraryViewDto(lib: LibrarySummary, serverId: string, primaryTag
     Name: lib.name,
     Type: "CollectionFolder",
     IsFolder: true,
-    CollectionType: collectionType(lib),
+    CollectionType: collectionType(counts),
     SortName: lib.name.toLowerCase(),
     LocationType: "FileSystem",
     ImageTags: primaryTag ? { Primary: primaryTag } : {},

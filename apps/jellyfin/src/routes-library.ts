@@ -1,7 +1,7 @@
 /** Browsing: views, item lists, detail, latest/resume/next-up, seasons/episodes, images. */
 import { Readable } from "node:stream";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
-import type { CatalogItem } from "./wire.js";
+import type { CatalogItem, LibrarySummary } from "./wire.js";
 import { config, serverId } from "./config.js";
 import { artworkFor, itemDto, libraryViewDto } from "./dto.js";
 import { fetchCatalog, fetchDetail, fetchLibraries, fetchParents, withUser, clientAuth } from "./http.js";
@@ -20,9 +20,20 @@ async function toDtos(ctx: UserContext, items: CatalogItem[]): Promise<JfBaseIte
   return items.map((i) => itemDto(i, { serverId, token: ctx.token, parents }));
 }
 
+async function libraryCounts(ctx: UserContext, libraryId: string): Promise<{ movies: number; series: number }> {
+  const count = async (kinds: string) =>
+    (await fetchCatalog(ctx, { libraryId, kinds, sort: "name", order: "asc", offset: 0, limit: 1 })).total;
+  const [movies, series] = await Promise.all([count("MOVIE"), count("SERIES")]);
+  return { movies, series };
+}
+
+async function viewOf(ctx: UserContext, lib: LibrarySummary): Promise<JfBaseItem> {
+  return libraryViewDto(lib, serverId, await libraryCounts(ctx, lib.id));
+}
+
 async function views(ctx: UserContext): Promise<JfBaseItem[]> {
   const libs = await fetchLibraries(ctx);
-  return libs.map((l) => libraryViewDto(l, serverId));
+  return Promise.all(libs.map((l) => viewOf(ctx, l)));
 }
 
 function limitOf(req: FastifyRequest, fallback: number, max: number): number {
@@ -61,7 +72,7 @@ async function itemDetail(req: FastifyRequest) {
   if (!id) throw new HttpError(404, "bad id");
   return withUser(req, async (ctx) => {
     const lib = (await fetchLibraries(ctx)).find((l) => l.id === id);
-    if (lib) return libraryViewDto(lib, serverId);
+    if (lib) return viewOf(ctx, lib);
     const item = await fetchDetail(ctx, id);
     const parents = await fetchParents(ctx, [item]);
     return itemDto(item, { serverId, token: ctx.token, parents });

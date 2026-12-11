@@ -381,6 +381,17 @@ function PlayerTimeClock({
   return <span className="font-mono tabular-nums">{formatClock(shown)}</span>;
 }
 
+/**
+ * Where playback is (s), from the <video> itself. vidstack's own clock sticks
+ * at 0 once a still-growing REMUX file fires a premature `ended` (the browser
+ * hit the end of what was written so far); the element keeps the truth.
+ */
+function mediaTime(player: MediaPlayerInstance | null | undefined): number {
+  const v = player?.el?.querySelector("video");
+  const t = v?.currentTime ?? player?.currentTime ?? 0;
+  return Number.isFinite(t) ? t : 0;
+}
+
 export function WatchPage({ mediaFileId }: { mediaFileId: string }) {
   const { navigate } = useRouter();
   const params = new URLSearchParams(location.search);
@@ -1039,8 +1050,8 @@ export function WatchPage({ mediaFileId }: { mediaFileId: string }) {
   const reportProgress = useCallback(() => {
     const player = playerRef.current;
     const session = startRef.current;
-    if (!player || !session || !Number.isFinite(player.currentTime)) return;
-    const positionMs = Math.round(player.currentTime * 1000 + timelineOffsetRef.current);
+    if (!player || !session) return;
+    const positionMs = Math.round(mediaTime(player) * 1000 + timelineOffsetRef.current);
     // Media-absolute duration: the element's duration is stream-relative on
     // resumed streams; adding the timeline offset yields the file's total.
     const durationMs = player.duration ? Math.round(player.duration * 1000 + timelineOffsetRef.current) : undefined;
@@ -1532,7 +1543,7 @@ export function WatchPage({ mediaFileId }: { mediaFileId: string }) {
       if (!session || isFileMethod(session.method)) return;
       // The video timeline starts at the resume point (media-absolute), not
       // zero — convert before telling the server where to restart.
-      const positionMs = Math.round((playerRef.current?.currentTime ?? 0) * 1000 + timelineOffsetRef.current);
+      const positionMs = Math.round(mediaTime(playerRef.current) * 1000 + timelineOffsetRef.current);
       const sessionId = session.sessionId;
       commitRestart({
         attempt: 0,
@@ -1714,7 +1725,7 @@ export function WatchPage({ mediaFileId }: { mediaFileId: string }) {
       if (!session) return;
       // The video timeline starts at the resume point (media-absolute), not
       // zero — convert before telling the server where to restart.
-      const positionMs = Math.round((playerRef.current?.currentTime ?? 0) * 1000 + timelineOffsetRef.current);
+      const positionMs = Math.round(mediaTime(playerRef.current) * 1000 + timelineOffsetRef.current);
       const sessionId = session.sessionId;
       commitRestart({
         attempt: 0,
@@ -2011,8 +2022,8 @@ export function WatchPage({ mediaFileId }: { mediaFileId: string }) {
     userPausedRef.current = false;
     const player = playerRef.current;
     const targetMs =
-      player && Number.isFinite(player.currentTime)
-        ? Math.round(player.currentTime * 1000 + timelineOffsetRef.current)
+      player
+        ? Math.round(mediaTime(player) * 1000 + timelineOffsetRef.current)
         : 0;
     const method = startRef.current?.method;
     if (isFileMethod(method)) {
@@ -2110,7 +2121,7 @@ export function WatchPage({ mediaFileId }: { mediaFileId: string }) {
             const toSaved = v === "saved";
             if (saved && toSaved !== (start.method === "LOCAL")) {
               // Download ↔ stream: a fresh start at the current media time.
-              switchAtRef.current = Math.round((playerRef.current?.currentTime ?? 0) * 1000 + timelineOffsetRef.current);
+              switchAtRef.current = Math.round(mediaTime(playerRef.current) * 1000 + timelineOffsetRef.current);
               if (!toSaved) handleQualityChange(v, { prefOnly: true });
               setSavedPick({ fileId: mediaFileId, use: toSaved });
             } else if (!toSaved) handleQualityChange(v);
@@ -2199,7 +2210,7 @@ export function WatchPage({ mediaFileId }: { mediaFileId: string }) {
               } else if (party.isHost && event.isOriginTrusted) {
                 const player = playerRef.current;
                 if (player) {
-                  party.control("PLAYING", Math.round(player.currentTime * 1000 + timelineOffsetRef.current));
+                  party.control("PLAYING", Math.round(mediaTime(player) * 1000 + timelineOffsetRef.current));
                 }
               }
             }
@@ -2216,7 +2227,7 @@ export function WatchPage({ mediaFileId }: { mediaFileId: string }) {
             // The host's trusted pause drives the room — everyone parks.
             const pplayer = playerRef.current;
             if (pplayer && party.party && party.isHost && event.isOriginTrusted && party.party.state !== "ENDED") {
-              party.control("PAUSED", Math.round(pplayer.currentTime * 1000 + timelineOffsetRef.current));
+              party.control("PAUSED", Math.round(mediaTime(pplayer) * 1000 + timelineOffsetRef.current));
             }
             // Persist position promptly on pause — don't wait for the next
             // 10s tick, in case the tab is throttled or closed soon after.
@@ -2231,7 +2242,7 @@ export function WatchPage({ mediaFileId }: { mediaFileId: string }) {
             // Host reaching the end parks the room (guests pause at the tail);
             // the party ends when the host navigates away or leaves.
             if (party.party && party.isHost && party.party.state !== "ENDED") {
-              party.control("PAUSED", Math.round(player.currentTime * 1000 + timelineOffsetRef.current));
+              party.control("PAUSED", Math.round(mediaTime(player) * 1000 + timelineOffsetRef.current));
             }
           }}
         >

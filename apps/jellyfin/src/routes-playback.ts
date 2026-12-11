@@ -9,7 +9,7 @@ import { Readable } from "node:stream";
 import type { ReadableStream as WebReadableStream } from "node:stream/web";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { config } from "./config.js";
-import { externalSubtitleAt, mediaSourceDto, userDataDto } from "./dto.js";
+import { externalSubtitleAt, mediaSourceDto, sidecarMime, userDataDto } from "./dto.js";
 import { fetchCatalog, fetchDetail, withUser } from "./http.js";
 import { ticksToMs, toUuid } from "./ids.js";
 import { queryParam } from "./auth-header.js";
@@ -196,7 +196,9 @@ async function subtitle(req: FastifyRequest, reply: FastifyReply) {
     const track =
       externalSubtitleAt(source, index) ?? source.subtitleTracks.find((t) => t.streamIndex === index && !t.requiresBurnIn) ?? null;
     if (!track) throw new HttpError(404, "no such subtitle");
-    return proxyBytes(req, reply, ctx, `/media-files/${source.mediaFileId}/subtitle-tracks/${track.id}`);
+    // Sidecars come back byte-for-byte; embedded tracks are converted to ASS.
+    const mime = track.external ? sidecarMime(track.format) : "text/x-ssa";
+    return proxyBytes(req, reply, ctx, `/media-files/${source.mediaFileId}/subtitle-tracks/${track.id}`, { "content-type": mime });
   });
 }
 

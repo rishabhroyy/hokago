@@ -113,6 +113,20 @@ function displayTitle(s: CatalogStream): string {
   return parts.join(" - ") || streamType(s.type);
 }
 
+/** Jellyfin codec name for a sidecar subtitle file's format (SRT → "srt", ASS → "ass", …). */
+export function sidecarCodec(format: string): string {
+  return format.toLowerCase();
+}
+
+/** Content-Type for a sidecar served as-is (the API labels every text track as ASS). */
+export function sidecarMime(format: string): string {
+  switch (format.toUpperCase()) {
+    case "SRT": return "application/x-subrip";
+    case "VTT": return "text/vtt";
+    default: return "text/x-ssa";
+  }
+}
+
 /** First index used for sidecar subtitles — after every embedded stream (Jellyfin convention). */
 export function externalSubtitleIndexBase(source: CatalogMediaSource): number {
   return source.streams.reduce((max, s) => Math.max(max, s.index), -1) + 1;
@@ -154,8 +168,9 @@ export function mediaStreamsDto(itemId: string, source: CatalogMediaSource, toke
       };
     });
 
-  // Sidecar files: delivered as external text streams. The API serves every
-  // text format converted to ASS, so that's the codec we advertise.
+  // Sidecar files: delivered as external text streams. The API streams a
+  // sidecar's bytes as-is (only embedded tracks are converted), so advertise
+  // the file's real format.
   const base = externalSubtitleIndexBase(source);
   const itemJf = toJellyfinId(itemId);
   const sourceJf = toJellyfinId(source.mediaFileId);
@@ -165,7 +180,7 @@ export function mediaStreamsDto(itemId: string, source: CatalogMediaSource, toke
     .map((t, i) => ({
       Index: base + i,
       Type: "Subtitle" as const,
-      Codec: "ass",
+      Codec: sidecarCodec(t.format),
       ...(t.lang ? { Language: t.lang } : {}),
       ...(t.title ? { Title: t.title } : {}),
       DisplayTitle: [t.title ?? t.lang ?? "Subtitle", t.forced ? "Forced" : null, "External"].filter(Boolean).join(" - "),
@@ -176,7 +191,7 @@ export function mediaStreamsDto(itemId: string, source: CatalogMediaSource, toke
       IsTextSubtitleStream: !t.requiresBurnIn,
       SupportsExternalStream: !t.requiresBurnIn,
       DeliveryMethod: "External" as const,
-      DeliveryUrl: `/Videos/${itemJf}/${sourceJf}/Subtitles/${base + i}/Stream.ass${tokenQ}`,
+      DeliveryUrl: `/Videos/${itemJf}/${sourceJf}/Subtitles/${base + i}/Stream.${sidecarCodec(t.format)}${tokenQ}`,
     }));
   return [...embedded, ...externals];
 }

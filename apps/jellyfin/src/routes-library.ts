@@ -137,7 +137,7 @@ export function registerLibraryRoutes(app: FastifyInstance): void {
       const parent = toUuid(queryParam(req.query, "ParentId"));
       const { kinds, empty } = parseKinds(queryParam(req.query, "IncludeItemTypes"));
       if (empty) return [];
-      const res = await cached(ctx, `latest:${parent}:${limitOf(req, 20, 100)}`, async () =>
+      const res = await cached(ctx, `latest:${parent}:${limitOf(req, 20, 100)}:${wantsSources(req) ?? ""}`, async () =>
         ok(
           await ctx.api.GET("/catalog/latest", {
             params: {
@@ -166,7 +166,7 @@ export function registerLibraryRoutes(app: FastifyInstance): void {
       const limit = limitOf(req, 50, 200);
       const { kinds, empty } = parseKinds(queryParam(req.query, "IncludeItemTypes"));
       if (empty) return result([], 0, start);
-      const res = await cached(ctx, `resume:${start}:${limit}:${kinds}`, async () =>
+      const res = await cached(ctx, `resume:${start}:${limit}:${kinds}:${wantsSources(req) ?? ""}`, async () =>
         ok(
           await ctx.api.GET("/catalog/resume", {
             params: {
@@ -191,7 +191,7 @@ export function registerLibraryRoutes(app: FastifyInstance): void {
       const start = startOf(req);
       const limit = limitOf(req, 50, 200);
       const seriesId = toUuid(queryParam(req.query, "SeriesId"));
-      const res = await cached(ctx, `nextup:${seriesId}:${start}:${limit}`, async () =>
+      const res = await cached(ctx, `nextup:${seriesId}:${start}:${limit}:${wantsSources(req) ?? ""}`, async () =>
         ok(
           await ctx.api.GET("/catalog/next-up", {
             params: {

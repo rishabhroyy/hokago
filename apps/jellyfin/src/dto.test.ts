@@ -148,7 +148,8 @@ test("media source is direct-play only with tokenized stream URL", () => {
   const ext = ms.MediaStreams.find((s) => s.IsExternal)!;
   assert.equal(ext.Index, 3, "sidecars are numbered after every embedded stream");
   assert.equal(ext.DeliveryMethod, "External");
-  assert.ok(ext.DeliveryUrl?.includes(`/Subtitles/3/Stream.ass`));
+  assert.equal(ext.Codec, "srt", "sidecars are served as-is, so advertise their real format");
+  assert.ok(ext.DeliveryUrl?.includes(`/Subtitles/3/Stream.srt`));
   assert.equal(externalSubtitleAt(source, 3)?.id, "99999999-9999-9999-9999-999999999999");
   assert.equal(externalSubtitleAt(source, 2), null);
 });

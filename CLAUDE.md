@@ -50,8 +50,8 @@ non-obvious.
     *arr layout) doesn't lose AniList. Series/episode parsing still forks hard on the profile.
 16. **The Jellyfin layer can never hurt the main server.** `apps/jellyfin` is an untrusted API
     client: no db/queue imports, no config dir or media access. Its `scope: "jellyfin"` tokens are
-    default-deny in `apps/api/src/scope-guard.ts`: reads plus exactly four writes (playback
-    start/heartbeat/stop, mark watched). Widening that list is a deliberate decision, never a
+    default-deny in `apps/api/src/scope-guard.ts`: only the reads the layer uses, plus exactly four
+    writes (playback start/heartbeat/stop, mark watched). Widening that list is a deliberate decision, never a
     convenience. Worst case for a Jellyfin problem is a slow Infuse, never bad data.
 
 ---

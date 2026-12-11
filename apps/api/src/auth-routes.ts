@@ -115,7 +115,7 @@ async function ensurePrimaryProfile(accountId: string, username: string): Promis
 }
 
 /**
- * Native clients present a stable per-install clientKey. Upsert the Device row
+ * Clients (browsers via hokago_client_key) present a stable per-install clientKey. Upsert the Device row
  * against the given account — a clientKey that appears under a different
  * account (app reinstalled, handed-off device) is moved, so a re-login heals
  * it rather than erroring. Returns the device id, or null when no clientKey
@@ -329,7 +329,7 @@ export async function registerAuthRoutes(app: ZodFastifyInstance): Promise<void>
       if (!profile) return reply.code(401).send({ error: "invalid credentials" });
 
       // One Device per (account, Jellyfin DeviceId) — prefixed so it can never
-      // collide with (and steal) a native client's clientKey.
+      // collide with (and steal) a browser's clientKey.
       const deviceId = clientDeviceId
         ? await upsertDevice({
             accountId: account.id,

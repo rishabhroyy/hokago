@@ -300,7 +300,7 @@ model Session {
   accountId        String    @db.Uuid
   account          Account   @relation(fields: [accountId], references: [id], onDelete: Cascade)
   refreshTokenHash String    @unique
-  /// Free-text label from legacy/web logins ("web"). Native clients send a
+  /// Free-text label from legacy/web logins ("web"). Browsers send a
   /// clientKey instead and get a real Device row + this FK.
   device           String?
   deviceId         String?   @db.Uuid

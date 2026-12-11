@@ -1,4 +1,4 @@
-/** offline downloads: server-produced artifact (original or transcoded) + packaged subtitles/fonts, served for offline playback on native clients. */
+/** offline downloads: server-produced artifact (original or transcoded) + packaged subtitles/fonts, saved by the browser to OPFS for offline playback. */
 
 import { z } from "zod";
 

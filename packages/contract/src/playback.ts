@@ -208,7 +208,7 @@ export type SetWatchedBody = z.infer<typeof SetWatchedBody>;
 
 export const SetWatchedResponse = z.object({ ok: z.boolean(), watched: z.boolean() });
 
-/** One row of offline watch progress a native client replays on reconnect. */
+/** One row of offline watch progress the offline web app replays on reconnect. */
 export const WatchStateSyncEntry = z.object({
   mediaItemId: z.string(),
   positionMs: z.number().int().nonnegative(),

@@ -54,8 +54,8 @@ function trustProxySetting(): boolean | number | string[] {
 // Runtime image version, baked at build time (infra/docker/Dockerfile
 // HOKAGO_VERSION ARG → ENV; CI injects the git tag). Host-side dev runs
 // (vite dev server, CLI scripts) see "dev" — the containers always report
-// what tag they run. /health is unauthenticated on purpose: native clients
-// probe it to decide feature compatibility, like immich's /api/server/version.
+// what tag they run. /health is unauthenticated on purpose: the offline web app
+// probes it to detect reconnection; also handy for monitoring.
 const HOKAGO_VERSION = process.env.HOKAGO_VERSION || "dev";
 
 const app = Fastify({
@@ -75,29 +75,6 @@ await app.register(fastifyStatic, { serve: false });
 // The WS layer (presence + party sockets). Registered once at the root —
 // @fastify/websocket is a fastify-plugin, a second registration throws.
 await app.register(websocketPlugin);
-
-// CORS for the native shells: once connected, the SPA is same-origin with
-// the API — but the shell's local pages (Tauri's tauri:// setup page) and the
-// offline SPA origins (hokago-spa:// / the Android fake origin) must reach
-// /health and /watch-state/sync cross-origin. Auth is Bearer-header based
-// (not cookies), so reflecting the origin without credentials is safe: any
-// origin that can present a valid token could already talk to the server
-// outside a browser. No cookie flows: Access-Control-Allow-Credentials stays
-// unset so browser cross-site cookie POSTs from arbitrary origins can't
-// piggyback the hokago_access cookie mirror.
-app.addHook("onRequest", async (req, reply) => {
-  const origin = req.headers.origin;
-  if (origin) {
-    reply.header("Access-Control-Allow-Origin", origin);
-    reply.header("Vary", "Origin");
-    reply.header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS");
-    reply.header("Access-Control-Allow-Headers", "Authorization, Content-Type, Range");
-    reply.header("Access-Control-Expose-Headers", "Content-Range, Accept-Ranges, Content-Length");
-    if (req.method === "OPTIONS") {
-      return reply.status(204).send();
-    }
-  }
-});
 
 app.get("/health", { schema: { response: { 200: HealthResponse } } }, async () => ({
   status: "ok" as const,

@@ -590,7 +590,7 @@ export function buildOpenApiDocument(): OpenAPIObject {
   registry.registerPath({
     method: "post",
     path: "/watch-state/sync",
-    summary: "Bulk-upsert per-profile playback state — native clients replay offline progress on reconnect",
+    summary: "Bulk-upsert per-profile playback state — the offline web app replays progress on reconnect",
     request: { body: json(WatchStateSyncBody) },
     responses: {
       200: { description: "OK", ...json(WatchStateSyncResponse) },
@@ -939,7 +939,7 @@ export function buildOpenApiDocument(): OpenAPIObject {
     },
   });
 
- // Downloads — offline playback for native clients
+ // Downloads — offline playback in the browser (OPFS)
   registry.registerPath({
     method: "post",
     path: "/downloads",

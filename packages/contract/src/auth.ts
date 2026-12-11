@@ -80,7 +80,7 @@ export const SessionSummary = z.object({
 
 export const SessionParams = z.object({ id: z.string() });
 
-/** A registered native client (see Device model). */
+/** A registered client device: a browser or a Jellyfin-layer client (see Device model). */
 export const DeviceSummary = z.object({
   id: z.string(),
   name: z.string(),

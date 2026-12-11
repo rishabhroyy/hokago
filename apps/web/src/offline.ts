@@ -132,6 +132,11 @@ function writeQueue(q: Record<string, QueuedWatch>): void {
   localStorage.setItem(QUEUE_KEY, JSON.stringify(q));
 }
 
+/** The not-yet-synced position for an item, if offline playback left one. */
+export function queuedWatch(mediaItemId: string): OfflineWatchEntry | null {
+  return readQueue()[mediaItemId] ?? null;
+}
+
 /** Queue a position change for later sync (offline playback only). */
 export function queueWatchState(entry: OfflineWatchEntry, profileId: string | null): void {
   const q = readQueue();

@@ -14,7 +14,6 @@ import { SearchView } from "./views/SearchView";
 import { PartyView } from "./views/PartyView";
 import { NotFoundView } from "./views/NotFoundView";
 import { DownloadsView } from "./views/DownloadsView";
-import { OfflineView } from "./views/OfflineView";
 import { OfflineWatchPage } from "./views/OfflineWatchPage";
 import { WatchPage } from "./WatchPage";
 import { AdminView } from "./admin/AdminView";
@@ -55,8 +54,6 @@ function ShellRoutes({ route }: { route: Route }) {
       return <PrefsView />;
     case "downloads":
       return <DownloadsView />;
-    case "offline":
-      return <OfflineView />;
     case "offlineWatch":
       return <OfflineWatchPage downloadId={route.downloadId} profileId={route.profileId} />;
     case "search":
@@ -87,7 +84,7 @@ function Chrome() {
     <>
       {route.view !== "admin" && route.view !== "player" && <Backdrop />}
       {route.view !== "admin" && !signedOut && <TopNav />}
-      {!online && route.view !== "offline" && route.view !== "offlineWatch" && route.view !== "admin" && (
+      {!online && route.view !== "downloads" && route.view !== "offlineWatch" && route.view !== "admin" && (
         <OfflineBanner />
       )}
       {justReconnected && route.view !== "admin" && (
@@ -107,11 +104,11 @@ function OfflineBanner() {
   const { navigate } = useRouter();
   return (
     <button
-      onClick={() => navigate(paths.offline())}
+      onClick={() => navigate(paths.downloads())}
       className="fixed inset-x-0 top-0 z-40 flex items-center justify-center gap-2 bg-amber-500/90 px-4 pb-2 pt-[calc(var(--hokago-safe-top)+0.5rem)] text-small font-bold text-black shadow-panel backdrop-blur"
     >
       <Icon name="wifi-off" className="h-3.5 w-3.5" />
-      server unreachable — watching offline · open offline library
+      server unreachable — your downloads still play
     </button>
   );
 }

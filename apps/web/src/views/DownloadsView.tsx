@@ -215,10 +215,6 @@ export function DownloadsView() {
             </button>
           )}
         </div>
-        <button className="btn btn-ghost" onClick={() => navigate(paths.offline())}>
-          <Icon name="wifi-off" className="h-4 w-4" />
-          Offline library
-        </button>
       </div>
       {error && (
         <p className="mb-5 rounded-2xl bg-accent/10 px-4 py-2.5 text-small font-semibold text-accent">{error}</p>
@@ -244,7 +240,12 @@ export function DownloadsView() {
             const inFlight = a !== undefined && a.phase !== "error";
             return (
               <li key={r.id} className="panel flex items-center gap-4 rounded-panel p-3 pr-4">
-                <span className="relative h-[84px] w-14 shrink-0 overflow-hidden rounded-xl bg-paper ring-1 ring-line">
+                <button
+                  className="relative h-[84px] w-14 shrink-0 overflow-hidden rounded-xl bg-paper ring-1 ring-line disabled:cursor-default"
+                  disabled={!r.local}
+                  aria-label={r.local ? `Play ${title}` : undefined}
+                  onClick={() => r.local && navigate(paths.offlineWatch(r.id, r.local.profileId ?? profileId ?? "dev"))}
+                >
                   <span className="absolute inset-0 flex items-center justify-center">
                     <Icon name="film" className="h-5 w-5 text-ink-3" />
                   </span>
@@ -257,7 +258,7 @@ export function DownloadsView() {
                       onError={(e) => (e.currentTarget.style.display = "none")}
                     />
                   )}
-                </span>
+                </button>
                 <div className="min-w-0 flex-1">
                   <div className="truncate text-meta font-bold text-ink">{title}</div>
                   {r.local?.subtitle && <div className="truncate text-small font-semibold text-ink-2">{r.local.subtitle}</div>}

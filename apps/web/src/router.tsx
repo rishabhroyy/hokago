@@ -8,7 +8,6 @@ export type Route =
   | { view: "party"; code: string | null }
   | { view: "prefs" }
   | { view: "downloads" }
-  | { view: "offline" }
   | { view: "offlineWatch"; downloadId: string; profileId: string }
   | { view: "search"; q: string | null }
   | { view: "admin" }
@@ -28,7 +27,8 @@ function parse(pathname: string, search: string): Route {
   if (parts[0] === "offline" && parts[1] === "watch" && parts[2]) {
     return { view: "offlineWatch", downloadId: parts[2], profileId: q.get("profileId") ?? "dev" };
   }
-  if (parts[0] === "offline") return { view: "offline" };
+  // The old standalone offline library is Downloads now; keep the URL working.
+  if (parts[0] === "offline") return { view: "downloads" };
   if (parts[0] === "search") return { view: "search", q: q.get("q") };
   if (parts[0] === "party" && !parts[1]) return { view: "party", code: null };
   if (parts[0] === "party" && parts[1]) return { view: "party", code: parts[1] };
@@ -55,7 +55,6 @@ export const paths = {
   admin: () => "/admin",
   prefs: () => "/prefs",
   downloads: () => "/downloads",
-  offline: () => "/offline",
   offlineWatch: (downloadId: string, profileId: string) => `/offline/watch/${downloadId}?profileId=${profileId}`,
   search: (query?: string) => (query ? `/search?q=${encodeURIComponent(query)}` : "/search"),
   library: (id: string) => `/library/${id}`,

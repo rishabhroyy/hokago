@@ -382,9 +382,9 @@ function PlayerTimeClock({
 }
 
 /**
- * Where playback is (s), from the <video> itself. vidstack's own clock sticks
- * at 0 once a still-growing REMUX file fires a premature `ended` (the browser
- * hit the end of what was written so far); the element keeps the truth.
+ * Where playback is (s), from the <video> itself — the truth even when
+ * vidstack's state is off (it reports its duration as the time once it
+ * believes the media ended).
  */
 function mediaTime(player: MediaPlayerInstance | null | undefined): number {
   const v = player?.el?.querySelector("video");
@@ -1132,7 +1132,10 @@ export function WatchPage({ mediaFileId }: { mediaFileId: string }) {
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [start?.sessionId, start?.method, reportProgress]);
+    // Keyed on the session, never the method: a quality/audio/seek restart
+    // keeps the session and may switch REMUX <-> TRANSCODE, and re-running
+    // this would stop() the very session that just restarted.
+  }, [start?.sessionId, reportProgress]);
 
   // Unifies every restart path (seek / audio / quality): the server responds
   // with the method, the exact media time the new stream starts at
@@ -2200,6 +2203,16 @@ export function WatchPage({ mediaFileId }: { mediaFileId: string }) {
               ref={playerRef}
               className="h-full w-full"
               src={src}
+              // An unfinished REMUX file is served chunked with no Range support,
+              // so nothing is seekable and vidstack would read its length as 0:
+              // no clock, and the browser's start-up seek to 0 "reaches the end"
+              // (replay icon, frozen clock) while the video plays on. Hand it the
+              // real (stream-relative) length instead.
+              duration={
+                start?.method === "REMUX" && absoluteDurationMs > 0
+                  ? Math.max(0, (absoluteDurationMs - timelineOffsetMs) / 1000)
+                  : undefined
+              }
               playsInline
               title={title ?? (local ? (local.subtitle ? `${local.title} · ${local.subtitle}` : local.title) : "hokago")}
               volume={volume}

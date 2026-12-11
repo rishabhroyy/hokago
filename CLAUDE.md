@@ -41,7 +41,9 @@ non-obvious.
 12. **Chromecast is permanently out.** No public domain is in scope. Don't add hooks for it,
     don't use it as an example anywhere — including the device-profile abstraction.
 13. **`hokago` is always lowercase.** Docs, UI, package names, containers. Everywhere.
-14. **Every playback start creates a `PlaybackSession`, including Direct Play.** This is what
+14. **Every playback start creates a `PlaybackSession`, including Direct Play** — and a
+    browser playing its own download while online (method `LOCAL`). Only fully offline playback
+    has no session (it can't); its progress queues and syncs on reconnect. This is what
     "who's watching now" and watch-party per-participant transcode state are built on — don't
     reintroduce a bare `sessionKey` string in its place.
 15. **`contentProfile` is a default, not a hard wall, for `MediaKind.MOVIE`.** The resolver may

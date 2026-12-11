@@ -2,7 +2,8 @@
 
 import { z } from "zod";
 
-export const PlaybackMethod = z.enum(["DIRECT_PLAY", "DIRECT_STREAM", "REMUX", "TRANSCODE"]);
+/** LOCAL: the client plays its own downloaded copy — a session for presence/progress, no stream. */
+export const PlaybackMethod = z.enum(["DIRECT_PLAY", "DIRECT_STREAM", "REMUX", "TRANSCODE", "LOCAL"]);
 
 export const DeviceProfile = z.object({
   supportedContainers: z.array(z.string()),
@@ -25,6 +26,8 @@ export const StartPlaybackBody = z.object({
   deviceProfile: DeviceProfile,
   subtitleTrackId: z.string().optional(),
   audioStreamIndex: z.number().optional(),
+  /** The client already holds a downloaded copy of this file and plays that: record a LOCAL session, stream nothing. */
+  local: z.boolean().optional(),
 });
 export type StartPlaybackBody = z.infer<typeof StartPlaybackBody>;
 

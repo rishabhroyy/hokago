@@ -1057,7 +1057,7 @@ export async function registerPlaybackRoutes(app: ZodFastifyInstance): Promise<v
       },
     },
     async (req, reply) => {
-    const { profileId, mediaItemId, mediaFileId, deviceProfile, subtitleTrackId, audioStreamIndex } = req.body;
+    const { profileId, mediaItemId, mediaFileId, deviceProfile, subtitleTrackId, audioStreamIndex, local } = req.body;
     if ((await db.profile.count({ where: { id: profileId, accountId: req.accountId } })) === 0) {
       return reply.code(404).send({ error: "profile not found" });
     }
@@ -1065,8 +1065,11 @@ export async function registerPlaybackRoutes(app: ZodFastifyInstance): Promise<v
     // Scoped (Jellyfin-layer) tokens: the client (Infuse) decodes everything
     // itself, so the session is always DIRECT_PLAY — no decision engine, no
     // ffmpeg, no transcode slot. Bytes come from /media-files/:id/direct.
-    // Still a real PlaybackSession (non-negotiable #14: every start records one).
-    if (req.scope) {
+    // A browser playing its own download (local) is the same shape, minus the
+    // bytes: method LOCAL. Still a real PlaybackSession either way
+    // (non-negotiable #14: every start records one).
+    if (req.scope || local) {
+      const method = req.scope ? ("DIRECT_PLAY" as const) : ("LOCAL" as const);
       const file = await db.mediaFile.findUnique({
         where: { id: mediaFileId },
         select: { mediaItemId: true, durationMs: true },
@@ -1079,16 +1082,16 @@ export async function registerPlaybackRoutes(app: ZodFastifyInstance): Promise<v
           profileId,
           mediaItemId,
           mediaFileId,
-          method: "DIRECT_PLAY",
-          deviceProfile: { scope: req.scope, client: deviceProfile } as object,
+          method,
+          deviceProfile: { scope: req.scope ?? null, local: !req.scope, client: deviceProfile } as object,
           positionMs: resumeMs,
         },
       });
       void broadcastPresence();
       return {
         sessionId: session.id,
-        method: "DIRECT_PLAY" as const,
-        reasons: [`scope:${req.scope}`],
+        method,
+        reasons: [req.scope ? `scope:${req.scope}` : "local copy"],
         playlistUrl: null,
         streamUrl: null,
         resumePositionMs: resumeMs,

@@ -102,9 +102,17 @@ function StorageLine({ refresh }: { refresh: number }) {
   }, [refresh]);
   if (!est || est.usage === undefined) return null;
   const free = est.quota !== undefined ? Math.max(0, est.quota - est.usage) : null;
+  const pct = est.quota ? Math.min(100, Math.max(1, (est.usage / est.quota) * 100)) : null;
   return (
-    <span>
-      {fmtBytes(est.usage)} used{free !== null && <> · {fmtBytes(free)} free</>}
+    <span className="flex max-w-[360px] flex-col gap-1.5">
+      {pct !== null && (
+        <span className="block h-1.5 overflow-hidden rounded-full bg-line">
+          <span className="block h-full rounded-full bg-wii-deep" style={{ width: `${pct}%` }} />
+        </span>
+      )}
+      <span className="text-small tabular-nums text-ink-3">
+        {fmtBytes(est.usage)} used{free !== null && <> · {fmtBytes(free)} free on this device</>}
+      </span>
     </span>
   );
 }
@@ -118,6 +126,44 @@ function Art({ url, wide, className = "" }: { url?: string; wide?: boolean; clas
       </span>
       {url && !failed && <img src={url} alt="" loading="lazy" className="relative h-full w-full object-cover" onError={() => setFailed(true)} />}
     </span>
+  );
+}
+
+/** Play glyph over a download's art — the whole row plays, like a streaming app. */
+function PlayOverlay({ small }: { small?: boolean }) {
+  return (
+    <span className="absolute inset-0 flex items-center justify-center">
+      <span className={`flex items-center justify-center rounded-full bg-black/55 text-white backdrop-blur-sm ${small ? "h-8 w-8" : "h-10 w-10"}`}>
+        <Icon name="play" className="ml-0.5 h-4 w-4" />
+      </span>
+    </span>
+  );
+}
+
+/** Trash that asks once: first tap arms "Remove", second removes; disarms itself after 3s. */
+function RemoveButton({ inFlight, onRemove }: { inFlight: boolean; onRemove: () => void }) {
+  const [armed, setArmed] = useState(false);
+  useEffect(() => {
+    if (!armed) return;
+    const t = window.setTimeout(() => setArmed(false), 3000);
+    return () => window.clearTimeout(t);
+  }, [armed]);
+  if (armed && !inFlight) {
+    return (
+      <button className="h-9 shrink-0 rounded-full bg-accent px-3.5 text-small font-bold text-white transition-transform active:scale-95" onClick={onRemove}>
+        Remove
+      </button>
+    );
+  }
+  return (
+    <button
+      className="icobtn flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-ink-3 transition-colors hover:bg-accent/10 hover:text-accent"
+      title={inFlight ? "Cancel download" : "Remove download"}
+      aria-label={inFlight ? "Cancel download" : "Remove download"}
+      onClick={inFlight ? onRemove : () => setArmed(true)}
+    >
+      <Icon name={inFlight ? "x" : "trash"} className="h-4 w-4" />
+    </button>
   );
 }
 
@@ -271,7 +317,7 @@ export function DownloadsView({ seriesId = null }: { seriesId?: string | null })
   };
 
   /** The right-hand controls of one download. */
-  const actions = (r: Row, { playOnArt = false } = {}) => {
+  const actions = (r: Row) => {
     const a = activity[r.id];
     const d = r.server;
     const inFlight = a !== undefined && a.phase !== "error";
@@ -282,12 +328,7 @@ export function DownloadsView({ seriesId = null }: { seriesId?: string | null })
             <Icon name="refresh" className="h-4 w-4" />
             <span className="max-sm:sr-only">Resume</span>
           </button>
-        ) : r.local ? (
-          playOnArt ? null : <button className="btn btn-primary max-sm:!px-3.5" onClick={() => play(r)}>
-            <Icon name="play" className="h-4 w-4" />
-            <span className="max-sm:sr-only">Play</span>
-          </button>
-        ) : d?.status === "READY" && online ? (
+        ) : r.local ? null : d?.status === "READY" && online ? (
           <button
             className="btn btn-primary max-sm:!px-3.5"
             onClick={() => {
@@ -304,17 +345,13 @@ export function DownloadsView({ seriesId = null }: { seriesId?: string | null })
             <span className="max-sm:sr-only">Retry</span>
           </button>
         ) : null}
-        <button
-          className="icobtn flex h-10 w-10 items-center justify-center rounded-full text-ink-3 transition-colors hover:bg-accent/10 hover:text-accent"
-          title={inFlight ? "Cancel download" : "Remove download"}
-          aria-label={inFlight ? "Cancel download" : "Remove download"}
-          onClick={() => {
+        <RemoveButton
+          inFlight={inFlight}
+          onRemove={() => {
             s.select();
             void (inFlight ? cancelDownload(r.id) : removeDownload(r.id)).then(load);
           }}
-        >
-          <Icon name={inFlight ? "x" : "trash"} className="h-4 w-4" />
-        </button>
+        />
       </div>
     );
   };
@@ -326,7 +363,7 @@ export function DownloadsView({ seriesId = null }: { seriesId?: string | null })
     const pct = a?.phase === "saving" && a.total > 0 ? Math.min(100, Math.round((a.received / a.total) * 100)) : null;
     return (
       <>
-        <div className={`mt-0.5 truncate text-small tabular-nums ${cap.tone === "bad" ? "font-semibold text-accent" : "text-ink-3"}`}>{cap.text}</div>
+        <span className={`mt-0.5 block truncate text-small tabular-nums ${cap.tone === "bad" ? "font-semibold text-accent" : "text-ink-3"}`}>{cap.text}</span>
         {pct !== null && (
           <span className="mt-2 block h-1.5 w-full overflow-hidden rounded-full bg-line">
             <span className="block h-full rounded-full bg-wii-deep transition-[width] duration-500 ease-smooth" style={{ width: `${pct}%` }} />
@@ -385,12 +422,6 @@ export function DownloadsView({ seriesId = null }: { seriesId?: string | null })
               {total > 0 && <> · {fmtBytes(total)}</>}
             </p>
           </div>
-          {online && (
-            <button className="btn btn-ghost" onClick={() => navigate(paths.detail(seriesId))}>
-              <Icon name="plus" className="h-4 w-4" />
-              Download more
-            </button>
-          )}
         </div>
         {server === null ? (
           <p className="text-meta text-ink-3">loading…</p>
@@ -404,28 +435,37 @@ export function DownloadsView({ seriesId = null }: { seriesId?: string | null })
               ) : null}
               <ul className="flex flex-col gap-3">
                 {eps.map((r) => (
-                  <li key={r.id} className="panel flex items-center gap-4 rounded-panel p-3 pr-4">
-                    <button className="relative shrink-0 disabled:cursor-default" disabled={!r.local} onClick={() => play(r)} aria-label={r.local ? `Play ${epLabel(r)}` : undefined}>
-                      <Art url={r.info.backdropUrl ?? r.info.posterUrl} wide />
-                      {r.local && (
-                        <span className="absolute inset-0 flex items-center justify-center">
-                          <span className="flex h-10 w-10 items-center justify-center rounded-full bg-black/55 text-white backdrop-blur-sm">
-                            <Icon name="play" className="ml-0.5 h-4 w-4" />
-                          </span>
-                        </span>
-                      )}
-                      <WatchedBar p={progress[r.info.mediaItemId]} />
+                  <li key={r.id} className="panel flex items-center gap-2 rounded-panel p-3 pr-3">
+                    <button
+                      className="group flex min-w-0 flex-1 items-center gap-4 text-left disabled:cursor-default"
+                      disabled={!r.local}
+                      onClick={() => play(r)}
+                      aria-label={r.local ? `Play ${epLabel(r)}` : undefined}
+                    >
+                      <span className="relative shrink-0 transition-transform duration-200 ease-snap group-enabled:group-active:scale-[0.97]">
+                        <Art url={r.info.backdropUrl ?? r.info.posterUrl} wide />
+                        {r.local && <PlayOverlay />}
+                        <WatchedBar p={progress[r.info.mediaItemId]} />
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="line-clamp-2 block text-meta font-bold leading-snug text-ink">{epLabel(r)}</span>
+                        {status(r)}
+                      </span>
                     </button>
-                    <div className="min-w-0 flex-1">
-                      <div className="line-clamp-2 text-meta font-bold leading-snug text-ink">{epLabel(r)}</div>
-                      {status(r)}
-                    </div>
-                    {actions(r, { playOnArt: true })}
+                    {actions(r)}
                   </li>
                 ))}
               </ul>
             </section>
           ))
+        )}
+        {online && (
+          <div className="mt-2 flex justify-center">
+            <button className="btn btn-ghost" onClick={() => navigate(paths.detail(seriesId))}>
+              <Icon name="plus" className="h-4 w-4" />
+              Download more episodes
+            </button>
+          </div>
         )}
       </div>
     );
@@ -442,15 +482,15 @@ export function DownloadsView({ seriesId = null }: { seriesId?: string | null })
             You're offline. Everything here still plays.
           </p>
         )}
-        <p className="text-meta text-ink-3">
+        <div className="mt-2">
           <StorageLine refresh={tick} />
-        </p>
+        </div>
         {installAdviceApplies() && (
           <button
             className="self-start text-small font-medium text-ink-3 underline decoration-line underline-offset-2 hover:text-wii-deep"
             onClick={() => openInstallPrompt()}
           >
-            Kept while you open hokago at least weekly
+            Add hokago to your Home Screen so iOS keeps these
           </button>
         )}
       </div>
@@ -472,16 +512,24 @@ export function DownloadsView({ seriesId = null }: { seriesId?: string | null })
             const first = rs[0];
             if (!first.info.seriesId) {
               return (
-                <li key={key} className="panel flex items-center gap-4 rounded-panel p-3 pr-4">
-                  <button className="relative shrink-0 disabled:cursor-default" disabled={!first.local} onClick={() => play(first)} aria-label={first.local ? `Play ${first.info.title}` : undefined}>
-                    <Art url={first.info.posterUrl} />
-                    <WatchedBar p={progress[first.info.mediaItemId]} />
+                <li key={key} className="panel flex items-center gap-2 rounded-panel p-3 pr-3">
+                  <button
+                    className="group flex min-w-0 flex-1 items-center gap-4 text-left disabled:cursor-default"
+                    disabled={!first.local}
+                    onClick={() => play(first)}
+                    aria-label={first.local ? `Play ${first.info.title}` : undefined}
+                  >
+                    <span className="relative shrink-0 transition-transform duration-200 ease-snap group-enabled:group-active:scale-[0.97]">
+                      <Art url={first.info.posterUrl} />
+                      {first.local && <PlayOverlay small />}
+                      <WatchedBar p={progress[first.info.mediaItemId]} />
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-meta font-bold text-ink">{first.info.title}</span>
+                      {first.info.subtitle && <span className="block truncate text-small font-semibold text-ink-2">{first.info.subtitle}</span>}
+                      {status(first)}
+                    </span>
                   </button>
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate text-meta font-bold text-ink">{first.info.title}</div>
-                    {first.info.subtitle && <div className="truncate text-small font-semibold text-ink-2">{first.info.subtitle}</div>}
-                    {status(first)}
-                  </div>
                   {actions(first)}
                 </li>
               );

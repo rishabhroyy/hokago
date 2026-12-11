@@ -464,7 +464,8 @@ export function DetailView({ itemId }: { itemId: string }) {
                 )}
               </div>
 
-              <div className="mb-5 flex items-center gap-3 max-[820px]:flex-wrap">
+              {/* Phones: Play full width, the rest share a row under it. */}
+              <div className="mb-5 flex items-center gap-3 max-[820px]:grid max-[820px]:grid-cols-2 max-[820px]:[&>button]:w-full max-[820px]:[&>button]:justify-center max-[820px]:[&>button]:whitespace-nowrap max-[820px]:[&>button]:!px-4 [&_svg]:shrink-0 max-[820px]:[&>button:first-of-type]:col-span-2 max-[820px]:[&>button:last-of-type:nth-of-type(2)]:col-span-2">
                 {playMediaFileId && (
                   <>
                     <button

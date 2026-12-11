@@ -5,8 +5,8 @@ import { api } from "../api-client";
 import { useProfileId, useIsAdmin } from "../profile";
 import { adminApi } from "../admin-api";
 import { paths, useRouter } from "../router";
-import { canDownload, createDownload, recordLocalDownload, saveToDevice, waitReady } from "../downloads";
-import { recordOfflineEntry } from "../offline";
+import { canDownload } from "../downloads";
+import { DownloadControl } from "./DownloadControl";
 import { Icon } from "../ui/icons";
 import { HUE_CLASS, hueFor, iconFor, type TileItem } from "../ui/Tile";
 import { Row } from "../ui/Row";
@@ -219,9 +219,6 @@ export function DetailView({ itemId }: { itemId: string }) {
   const [menu, setMenu] = useState<{ x: number; y: number; ep: EpisodeCard } | null>(null);
   const [titleMenu, setTitleMenu] = useState<{ x: number; y: number } | null>(null);
   const [fixOpen, setFixOpen] = useState(false);
-  const [dlState, setDlState] = useState<"idle" | "building" | "saving" | "done" | "error">("idle");
-  const [dlError, setDlError] = useState<string | null>(null);
-  const [dlProgress, setDlProgress] = useState<{ received: number; total: number } | null>(null);
 
   useEffect(() => {
     if (!profileId) return;
@@ -276,49 +273,6 @@ export function DetailView({ itemId }: { itemId: string }) {
   const openTile = (tile: TileItem) => navigate(paths.detail(tile.id));
   const prefetchTile = (tile: TileItem) => prefetchMediaItemDetail(tile.id);
 
-  // Download-to-device: server builds the artifact, the native bridge saves
-  // the bytes. Shells only (canDownload() is false in a plain browser). The
-  // saved copy is also registered in the offline manifest so it plays with no
-  // server reachable.
-  const downloadThis = async (fileId: string, itemId_: string) => {
-    s.select();
-    setDlState("building");
-    setDlError(null);
-    try {
-      const { id } = await createDownload({ mediaItemId: itemId_, mediaFileId: fileId });
-      const status = await waitReady(id);
-      if (status !== "READY") throw new Error(status === "FAILED" ? "the server failed to build the download" : "download timed out");
-      setDlState("saving");
-      setDlProgress({ received: 0, total: 0 });
-      const outcome = await saveToDevice(id, (received, total) => setDlProgress({ received, total }));
-      if (!outcome.ok) throw new Error(outcome.error);
-      recordLocalDownload(id, { localPath: outcome.localPath, sizeBytes: outcome.sizeBytes });
-      // Offline manifest: title/kind/poster captured now, while the server's
-      // detail data is in hand — the offline library renders from this.
-      const isEpisode = itemId_ !== item.id;
-      const ep = item.episodes.find((e) => e.id === itemId_) ?? item.movies.find((e) => e.id === itemId_) ?? null;
-      recordOfflineEntry({
-        downloadId: id,
-        mediaItemId: itemId_,
-        mediaFileId: fileId,
-        title: item.title,
-        kind: item.kind === "SERIES" ? (ep?.kind === "MOVIE" ? "MOVIE" : "EPISODE") : "MOVIE",
-        subtitle: ep?.title ?? (item.kind === "SERIES" ? `Episode ${ep?.episodeNumber ?? "?"}` : undefined),
-        posterUrl: item.posterUrl ?? undefined,
-        backdropUrl: item.backdropUrl ?? undefined,
-        durationMs: ep?.runtimeMs ?? null,
-        localPath: outcome.localPath,
-        sizeBytes: outcome.sizeBytes,
-        subtitlePaths: [],
-      });
-      setDlState("done");
-      setDlProgress(null);
-    } catch (err) {
-      setDlState("error");
-      setDlProgress(null);
-      setDlError(err instanceof Error ? err.message : "download failed");
-    }
-  };
 
   // Watch party: creates a room for a specific playable item (a chosen
   // episode, or the hero target for series / the movie itself otherwise) and
@@ -511,38 +465,13 @@ export function DetailView({ itemId }: { itemId: string }) {
                       <Icon name="users" className="h-4 w-4" />
                       Watch party
                     </button>
-                    {canDownload() && (
-                      <button
-                        className="btn btn-ghost"
-                        disabled={dlState === "building" || dlState === "saving"}
-                        title="Save this file to this device (original quality + subtitles)"
-                        onClick={() => {
-                          if (!playMediaFileId || !playMediaItemId) return;
-                          void downloadThis(playMediaFileId, playMediaItemId);
-                        }}
-                      >
-                        <Icon name="download" className="h-4 w-4" />
-                        {dlState === "building"
-                          ? "building…"
-                          : dlState === "saving"
-                            ? "saving…"
-                            : dlState === "done"
-                              ? "saved to this device ✓"
-                              : "Download"}
-                      </button>
-                    )}
-                    {dlState === "saving" && dlProgress && dlProgress.total > 0 && (
-                      <span className="flex items-center gap-2">
-                        <span className="h-1.5 w-24 overflow-hidden rounded-full bg-line">
-                          <span className="block h-full bg-wii-deep transition-all" style={{ width: `${Math.min(100, Math.round((dlProgress.received / dlProgress.total) * 100))}%` }} />
-                        </span>
-                        <span className="font-mono text-kicker text-ink-3">
-                          {Math.round((dlProgress.received / dlProgress.total) * 100)}% · {(dlProgress.received / 1024 / 1024).toFixed(1)} / {(dlProgress.total / 1024 / 1024 / 1024).toFixed(2)} GB
-                        </span>
-                      </span>
-                    )}
-                    {dlState === "error" && dlError && (
-                      <span className="text-small font-semibold text-accent">{dlError}</span>
+                    {canDownload() && playMediaItemId && (
+                      <DownloadControl
+                        item={item}
+                        mediaItemId={playMediaItemId}
+                        mediaFileId={playMediaFileId}
+                        profileId={profileId}
+                      />
                     )}
                   </>
                 )}

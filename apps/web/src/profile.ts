@@ -21,7 +21,11 @@ export function getPrimaryProfile(): Promise<PrimaryProfile | null> {
         const p = data?.[0];
         return p ? { id: p.id, name: p.name, avatarPath: p.avatarPath ?? null } : null;
       })
-      .catch(() => null);
+      .catch(() => {
+        // Unreachable server (offline): don't pin "no profile" for the session — retry on the next ask.
+        cached = null;
+        return null;
+      });
   }
   return cached;
 }

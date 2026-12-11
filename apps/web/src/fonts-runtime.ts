@@ -26,7 +26,12 @@ export function applyFonts(fonts: FontDescriptor[]): void {
 }
 
 export async function fetchFonts(): Promise<FontDescriptor[]> {
-  const res = await fetch("/fonts");
-  if (!res.ok) return [];
-  return res.json();
+  try {
+    const res = await fetch("/fonts");
+    if (!res.ok) return [];
+    return await res.json();
+  } catch {
+    // Server unreachable (offline boot) and nothing cached: system fonts, app still boots.
+    return [];
+  }
 }

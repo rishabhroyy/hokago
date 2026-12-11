@@ -1,17 +1,16 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { getNativeBridge, isNetworkLikelyOffline } from "@hokago/native-bridge";
 import { flushWatchSync } from "./offline";
 
 /**
  * Online/offline tracking for the whole app. Two signals:
  *   - navigator.onLine (the link is down)
- *   - /health probe failures (link up but the server unreachable — the shell
- *     is serving a bundled SPA, so the page itself loaded fine).
+ *   - /health probe failures (link up but the server unreachable — the
+ *     service worker served the app shell, so the page itself loaded fine).
  * While offline, playback writes go to the offline watch-queue; the moment a
  * probe succeeds again, the queue is flushed to /watch-state/sync.
  */
 export function useConnectivity(profileId: string | null) {
-  const [online, setOnline] = useState(!isNetworkLikelyOffline());
+  const [online, setOnline] = useState(() => navigator.onLine !== false);
   const [justReconnected, setJustReconnected] = useState(false);
   const onlineRef = useRef(online);
   const profileRef = useRef(profileId);
@@ -24,9 +23,7 @@ export function useConnectivity(profileId: string | null) {
     }
     onlineRef.current = true;
     setOnline(true);
-    if (profileRef.current) {
-      flushWatchSync(profileRef.current).catch(() => {});
-    }
+    flushWatchSync(profileRef.current).catch(() => {});
   }, []);
 
   const markOffline = useCallback(() => {
@@ -46,17 +43,23 @@ export function useConnectivity(profileId: string | null) {
     };
   }, [markOnline, markOffline]);
 
-  // Server probe: /health is unauthenticated (native clients use it too).
-  // Poll while offline; the first success is the reconnect moment. Uses the
-  // shell's configured server origin so it reaches the real server even when
-  // this SPA copy is served from a local custom scheme.
+  // Boot probe: an app shell served from the service worker cache boots
+  // fine with the server down while navigator.onLine still says true.
+  useEffect(() => {
+    if (!onlineRef.current) return;
+    fetch("/health", { cache: "no-store" })
+      .then((res) => (res.ok ? markOnline() : markOffline()))
+      .catch(() => markOffline());
+  }, [markOnline, markOffline]);
+
+  // Server probe: /health is unauthenticated. Poll while offline; the first
+  // success is the reconnect moment.
   useEffect(() => {
     if (onlineRef.current) return;
     let cancelled = false;
-    const base = getNativeBridge()?.serverUrl?.replace(/\/$/, "") ?? "";
     const probe = async () => {
       try {
-        const res = await fetch(`${base}/health`, { method: "GET", cache: "no-store" });
+        const res = await fetch("/health", { method: "GET", cache: "no-store" });
         if (!cancelled && res.ok) markOnline();
       } catch {
         // still offline

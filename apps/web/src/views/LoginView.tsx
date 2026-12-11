@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { api, storeAuthResult } from "../api-client";
-import { clientKey, loginPlatform } from "../native";
+import { deviceLoginFields } from "../device";
 import { Icon } from "../ui/icons";
 import { LogoMark } from "../ui/Logo";
 import { useWiiSound } from "../ui/useWiiSound";
@@ -58,14 +58,12 @@ export function LoginView() {
           username: username.trim(),
           password,
           device: "web",
-          // Shells identify the device so sessions bind to a real Device row.
-          ...(clientKey()
-            ? { clientKey: clientKey()!, deviceName: "hokago app", platform: loginPlatform() }
-            : {}),
+          // Binds the session to this browser's Device row — downloads belong to it.
+          ...deviceLoginFields(),
         },
       });
       if (loginError || !data) throw new Error("invalid username or password");
-      storeAuthResult({ ...data, username: username.trim() });
+      storeAuthResult(data);
       // Full reload: drops the anonymous session's caches and 401 state.
       location.assign("/");
     } catch (err) {

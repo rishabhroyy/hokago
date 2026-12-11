@@ -179,3 +179,40 @@ services:
       - ${MEDIA_TV_PATH}:/media/tv:ro
       # ANIME must be :rw for ani-cli acquisition (mirror of the API service).
       - ${MEDIA_ANIME_PATH}:/media/anime:rw
+
+  # Jellyfin-compatible API for Infuse (apps/jellyfin). A stateless
+  # translator that talks only to the hokago API over HTTP with scoped
+  # tokens: no database, no queue, no media or config mounts, and
+  # deliberately no env_file — it gets only the handful of values below, so
+  # it never holds a DB password or signing secret. Worst case it gets slow
+  # or 503s; it can't hurt the main server. In Infuse, add a Jellyfin server
+  # at http://<host>:8096 and log in with your hokago username (or
+  # "username/Profile" for another profile) and password.
+  # Don't want it? Comment this service out (or `docker compose stop hokago-jellyfin`).
+  hokago-jellyfin:
+    image: ghcr.io/rishabhroyy/hokago:${HOKAGO_VERSION:-latest}
+    command: ["sh", "-c", "exec node apps/jellyfin/dist/index.js"]
+    restart: unless-stopped
+    init: true
+    depends_on:
+      hokago:
+        condition: service_healthy
+    environment:
+      HOKAGO_API_URL: http://hokago:3000
+      # Listen port inside the container is fixed; HOKAGO_JELLYFIN_PORT in
+      # .env picks the published host port.
+      HOKAGO_JELLYFIN_PORT: "8096"
+      HOKAGO_JELLYFIN_SECRET: ${HOKAGO_JELLYFIN_SECRET:-}
+      HOKAGO_JELLYFIN_SERVER_NAME: ${HOKAGO_JELLYFIN_SERVER_NAME:-hokago}
+      HOKAGO_TRUST_PROXY: ${HOKAGO_TRUST_PROXY:-}
+      HOKAGO_JELLYFIN_MAX_INFLIGHT: ${HOKAGO_JELLYFIN_MAX_INFLIGHT:-128}
+      HOKAGO_JELLYFIN_CACHE_TTL_MS: ${HOKAGO_JELLYFIN_CACHE_TTL_MS:-10000}
+      HOKAGO_JELLYFIN_MAX_PAGE: ${HOKAGO_JELLYFIN_MAX_PAGE:-1000}
+    ports:
+      - "${HOKAGO_JELLYFIN_PORT:-8096}:8096"
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:8096/System/Info/Public').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 10s

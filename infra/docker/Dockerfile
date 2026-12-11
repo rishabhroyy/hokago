@@ -262,5 +262,7 @@ COPY --from=node-builder /repo /repo
 COPY --from=node-builder /repo/apps/web/dist /app/web
 
 # entrypoint chosen per service via `command:` in docker-compose.yml (same
-# image, different entrypoint — hokago runs apps/api, hokago-worker runs apps/worker)
+# image, different entrypoint — hokago runs apps/api, hokago-worker runs apps/worker,
+# hokago-jellyfin runs apps/jellyfin; every apps/* is built in node-builder)
+EXPOSE 3000 8096
 CMD ["node", "apps/api/dist/index.js"]

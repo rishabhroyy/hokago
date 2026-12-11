@@ -63,6 +63,18 @@ function getWorker(): Worker {
       }
     }
   };
+  // A worker that fails to load or crashes would leave removals waiting on
+  // acks forever and rows stuck in "saving": settle everything and start a
+  // fresh worker on the next call (downloads resume from bytes on disk).
+  worker.onerror = worker.onmessageerror = () => {
+    worker?.terminate();
+    worker = null;
+    for (const done of acks.values()) done();
+    acks.clear();
+    const stuck = [...listeners.values()];
+    listeners.clear();
+    for (const l of stuck) l({ type: "error", kind: "other", message: "the download stopped unexpectedly — tap retry" });
+  };
   return worker;
 }
 

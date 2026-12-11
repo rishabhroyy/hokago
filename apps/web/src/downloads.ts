@@ -254,6 +254,7 @@ async function runJob(meta: EntryMeta): Promise<void> {
   if (status === "TIMEOUT") return fail("the server is still preparing this — try again later");
 
   const { data: manifest } = await api.GET("/downloads/{id}/artifact", { params: { path: { id } } }).catch(() => ({ data: undefined }));
+  if (!running.has(id)) return;
   if (!manifest) return fail("couldn't read the download from the server");
   let plan: ReturnType<typeof fileSpecs>;
   try {
@@ -267,11 +268,16 @@ async function runJob(meta: EntryMeta): Promise<void> {
   if (expected !== null) {
     const onDisk = (await listLocal()).find((l) => l.downloadId === id)?.bytes ?? 0;
     const shortfall = quotaShortfall(Math.max(0, expected - onDisk), await storageEstimate());
+    if (!running.has(id)) return;
     if (shortfall) return fail(quotaMessage(shortfall));
   }
 
+  // Cancelled while we awaited the manifest/quota check: don't recreate files.
+  if (!running.has(id)) return;
   setActivity(id, { ...base, phase: "saving", total: expected ?? 0 });
   saveFiles(id, plan.specs, (e) => {
+    // Cancelled mid-save: a late progress/done event must not resurrect the entry.
+    if (!running.has(id)) return;
     if (e.type === "progress") {
       patchActivity(id, { received: e.received, total: e.total });
       return;

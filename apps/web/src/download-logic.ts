@@ -121,8 +121,9 @@ export function originalIsBrowserPlayable(file: PlayableFile, videoCodecs: reado
 }
 
 /** The qualities to offer for this file, best default first. */
-export function qualityOptions(file: PlayableFile, videoCodecs: readonly string[], phone: boolean): DownloadQuality[] {
-  const opts: DownloadQuality[] = phone ? ["720p", "1080p"] : ["1080p", "720p"];
+export function qualityOptions(file: PlayableFile, videoCodecs: readonly string[]): DownloadQuality[] {
+  // 1080p default everywhere (phones decode it fine); 720p is the space saver.
+  const opts: DownloadQuality[] = ["1080p", "720p"];
   // 1080p on a ≤720p source is the same encode as 720p — don't offer a fake choice.
   const height = file.video?.height ?? null;
   const distinct = height === null || height > 720 ? opts : (["720p"] as DownloadQuality[]);
@@ -178,7 +179,3 @@ export function isIosSafari(ua: string, maxTouchPoints = 0): boolean {
   return isAppleMobile(ua, maxTouchPoints) && /Safari\//.test(ua) && !/CriOS|FxiOS|EdgiOS|OPiOS/.test(ua);
 }
 
-/** Phone-class device — downloads default to 720p there. */
-export function isPhoneUA(ua: string): boolean {
-  return /iPhone|iPod/.test(ua) || (/Android/.test(ua) && /Mobile/.test(ua));
-}

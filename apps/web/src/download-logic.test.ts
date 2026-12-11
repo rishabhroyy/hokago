@@ -81,11 +81,10 @@ test("original is only offered when the browser can play the source as-is", () =
   assert.equal(originalIsBrowserPlayable({ ...mp4, container: null }, ["h264"]), false);
 });
 
-test("qualityOptions: phones default to 720p, MKV never offers original", () => {
-  assert.deepEqual(qualityOptions(mp4, ["h264"], true), ["720p", "1080p", "original"]);
-  assert.deepEqual(qualityOptions(mp4, ["h264"], false), ["1080p", "720p", "original"]);
-  assert.deepEqual(qualityOptions({ ...mp4, container: "matroska,webm" }, ["h264"], false), ["1080p", "720p"]);
-  assert.deepEqual(qualityOptions({ ...mp4, container: "matroska", video: { ...mp4.video, height: 480 } }, ["h264"], false), ["720p"]);
+test("qualityOptions: 1080p default, MKV never offers original", () => {
+  assert.deepEqual(qualityOptions(mp4, ["h264"]), ["1080p", "720p", "original"]);
+  assert.deepEqual(qualityOptions({ ...mp4, container: "matroska,webm" }, ["h264"]), ["1080p", "720p"]);
+  assert.deepEqual(qualityOptions({ ...mp4, container: "matroska", video: { ...mp4.video, height: 480 } }, ["h264"]), ["720p"]);
   assert.deepEqual(variantFor("720p"), { kind: "transcode", maxHeight: 720 });
   assert.deepEqual(variantFor("original"), { kind: "original" });
 });

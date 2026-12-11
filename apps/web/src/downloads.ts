@@ -18,7 +18,6 @@ import { fetchMediaItemDetail } from "./browse-api";
 import { BROWSER_DEVICE_PROFILE } from "./device-profile";
 import { ensureDeviceRegistered } from "./device";
 import {
-  isPhoneUA,
   qualityOptions,
   quotaMessage,
   quotaShortfall,
@@ -122,13 +121,13 @@ export interface DownloadOptions {
   subtitleTrackIds: string[];
 }
 
-/** Which qualities this browser can play for a file, best default first (720p first on phones). */
+/** Which qualities this browser can play for a file, best default first. */
 export async function fetchDownloadOptions(mediaItemId: string, mediaFileId: string): Promise<DownloadOptions | null> {
   const { data } = await api.GET("/media-items/{id}/files", { params: { path: { id: mediaItemId } } });
   const file = data?.find((f) => f.mediaFileId === mediaFileId);
   if (!file) return null;
   return {
-    qualities: qualityOptions(file, BROWSER_DEVICE_PROFILE.supportedVideoCodecs, isPhoneUA(navigator.userAgent)),
+    qualities: qualityOptions(file, BROWSER_DEVICE_PROFILE.supportedVideoCodecs),
     subtitleTrackIds: file.subtitleTracks.filter((t) => !t.requiresBurnIn).map((t) => t.id),
   };
 }

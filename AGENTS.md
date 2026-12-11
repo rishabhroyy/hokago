@@ -85,7 +85,7 @@ Work top to bottom; don't skip ahead. Ordering principle: build the thing that a
 There are no native apps; `native/` and `packages/native-bridge` are gone. Downloads live in the browser's **OPFS**:
 - `apps/web/src/opfs*` + `download-logic.ts`: a dedicated worker writes with `createSyncAccessHandle()`, in Range chunks (resumable across reloads), refreshing the 15-min access token as it goes. Cancel / `QuotaExceededError` delete the partial file. Size is checked against `navigator.storage.estimate()` before starting; `persist()` is requested on the first download.
 - Browsers register a `WEB` `Device` via a stable `hokago_client_key` in localStorage (`apps/web/src/device.ts`), since `Download.deviceId` is required.
-- Only browser-playable files are offered. "original" only for mp4/mov + h264-class video + aac/mp3/opus, otherwise the transcode variant (720p default on phones). Playback is `getFile()` → object URL.
+- Only browser-playable files are offered. "original" only for mp4/mov + h264-class video + aac/mp3/opus, otherwise the transcode variant (1080p default, 720p to save space). Playback is `getFile()` → object URL.
 - Offline app shell: hand-written service worker (`apps/web/sw/sw.js`, precache list filled in at build). Cached responses **re-emit COOP/COEP** or JASSUB breaks offline. It never caches API or media responses.
 - iOS: Safari evicts site storage after 7 days *without opening the site*. A dismissible Add-to-Home-Screen prompt (`navigator.standalone`) explains the trade-off, and it never blocks a download. OPFS + SW need a secure context: on plain-http LAN installs, downloads hide themselves.
 - Offline watch progress queues in localStorage and flushes to `/watch-state/sync` on reconnect.

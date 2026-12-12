@@ -3,7 +3,8 @@
 #
 #   git tag v0.1.0 && git push origin v0.1.0
 #
-# → ghcr.io/<repo>/hokago:v0.1.0 (multi-arch manifest) + :latest
+# → ghcr.io/<repo>/hokago:v0.1.0 (multi-arch manifest) + :latest, then a
+# GitHub Release (notes: .github/release-notes/<tag>.md + auto changelog)
 #
 # Architecture split: amd64 compiles ffmpeg with hwaccel support (vaapi/qsv/
 # nvenc — the Dockerfile gates those on TARGETARCH), arm64 is CPU-only, and
@@ -88,3 +89,28 @@ jobs:
             --tag ghcr.io/${{ github.repository }}:latest \
             ghcr.io/${{ github.repository }}:${{ github.ref_name }}-amd64 \
             ghcr.io/${{ github.repository }}:${{ github.ref_name }}-arm64
+  # GitHub Release page for the tag. Notes come from
+  # .github/release-notes/<tag>.md when it exists (upgrade steps, compose
+  # changes), followed by GitHub's auto-generated changelog. A release that
+  # already exists (made by hand) is left alone.
+  release:
+    name: github release
+    needs: manifest
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "release $TAG already exists, leaving it alone"; exit 0
+          fi
+          notes=".github/release-notes/$TAG.md"
+          if [ -f "$notes" ]; then
+            gh release create "$TAG" --title "hokago $TAG" --verify-tag --generate-notes --notes-file "$notes"
+          else
+            gh release create "$TAG" --title "hokago $TAG" --verify-tag --generate-notes
+          fi

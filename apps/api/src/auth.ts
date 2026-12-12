@@ -187,7 +187,7 @@ export async function resolveJwtSecret(
 // Scoped (Jellyfin-layer) requests get their own, lower request budget per
 // session — a misbehaving or hostile layer can at worst slow itself down,
 // never starve normal web users (who never touch this limiter).
-const scopedLimiter = new RateLimiter(60_000, Number(process.env.HOKAGO_JELLYFIN_RATE_LIMIT ?? 1200));
+const scopedLimiter = new RateLimiter(60_000, Number(process.env.HOKAGO_JELLYFIN_RATE_LIMIT) || 1200);
 
 // One verification per request: the scope guard hook and `authenticate` both
 // need the token payload, so resolve it once and memoize it on the request.

@@ -8,7 +8,7 @@ import { canDownload, forgetDownloads } from "../downloads";
 import { offlineEntries } from "../offline";
 import { Icon } from "./icons";
 import { LogoMark } from "./Logo";
-import { popAndPing, starShower, useKonami, useReducedMotion } from "./effects";
+import { starShower, useKonami } from "./effects";
 
 function useClock() {
   const [label, setLabel] = useState(() => formatClock(new Date()));
@@ -19,10 +19,11 @@ function useClock() {
   return label;
 }
 
-function formatClock(d: Date): string {
+function formatClock(d: Date): { time: string; rest: string } {
   const ap = d.getHours() >= 12 ? "PM" : "AM";
   const h = d.getHours() % 12 || 12;
-  return `${h}:${String(d.getMinutes()).padStart(2, "0")} ${ap}`;
+  const day = d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
+  return { time: `${h}:${String(d.getMinutes()).padStart(2, "0")}`, rest: `${ap} · ${day}` };
 }
 
 export function TopNav() {
@@ -30,21 +31,20 @@ export function TopNav() {
   const s = useWiiSound();
   const { enabled, toggle } = useSoundToggle();
   const clock = useClock();
+  // see-through over the art at the top; solid once the page scrolls under it
+  const [solid, setSolid] = useState(false);
+  useEffect(() => {
+    const on = () => setSolid(scrollY > 24);
+    on();
+    addEventListener("scroll", on, { passive: true });
+    return () => removeEventListener("scroll", on);
+  }, []);
   const profile = usePrimaryProfile();
   const isAdmin = useIsAdmin();
   const [libraries, setLibraries] = useState<LibrarySummary[]>([]);
   const [menuOpen, setMenuOpen] = useState(false);
   const [navOpen, setNavOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
-  const [scrolled, setScrolled] = useState(false);
-
-  // Full-width bar: nothing behind it at the top, frosted glass once content scrolls under.
-  useEffect(() => {
-    const onScroll = () => setScrolled(window.scrollY > 24);
-    onScroll();
-    window.addEventListener("scroll", onScroll, { passive: true });
-    return () => window.removeEventListener("scroll", onScroll);
-  }, [route.view]);
 
   useEffect(() => {
     fetchLibraries().then(setLibraries).catch(() => {});
@@ -63,75 +63,65 @@ export function TopNav() {
     starShower();
   });
 
-  const reduced = useReducedMotion();
   const downloads = canDownload();
 
   if (route.view === "player" || route.view === "login") return null;
 
-  const go = (path: string, e: React.MouseEvent<HTMLElement>) => {
+  const go = (path: string, _e?: React.MouseEvent<HTMLElement>) => {
     s.select();
-    popAndPing(e.currentTarget, e.clientX, e.clientY, reduced);
     navigate(path);
   };
 
-  // home's billboard and the detail banner run under the bar: it's part of the art until you scroll
-  const overArt = (route.view === "home" || route.view === "detail") && !scrolled;
   const linkCls = (active: boolean) =>
-    `rounded-full px-3.5 py-[7px] text-meta font-semibold transition-[background-color,opacity,transform] active:scale-95 ${active ? "wii-btn text-white" : "opacity-70 hover:opacity-100 hover:bg-[color-mix(in_srgb,currentColor_10%,transparent)]"}`;
-  const iconBtn = (active: boolean) =>
-    `icobtn flex h-[38px] w-[38px] items-center justify-center rounded-full transition-[background-color,opacity,transform] duration-150 active:scale-90 hover:bg-[color-mix(in_srgb,currentColor_12%,transparent)] ${
-      active ? "text-wii opacity-100" : "opacity-80 hover:opacity-100"
+    `relative flex h-16 items-center px-3.5 text-[15px] font-semibold transition-colors ${
+      active
+        ? "text-white after:absolute after:inset-x-3.5 after:bottom-0 after:h-[3px] after:rounded-t-full after:bg-wii"
+        : "text-ink-2 hover:text-white"
     }`;
+  const iconBtn = (active: boolean) =>
+    `flex h-10 w-10 items-center justify-center rounded-full transition-colors duration-150 hover:text-white ${
+      active ? "text-wii" : "text-ink-2"
+    }`;
+  const menuItem =
+    "flex w-full items-center gap-2.5 px-4 py-2.5 text-left text-meta font-medium text-ink transition-colors hover:bg-white/[.06] hover:text-white";
 
   return (
-    <nav
-      className={`fixed inset-x-0 top-0 z-[60] flex h-[calc(4rem+var(--hokago-safe-top))] items-center justify-between pl-[max(3rem,var(--hokago-safe-left))] pr-[max(3rem,var(--hokago-safe-right))] pt-[var(--hokago-safe-top)] transition-[background-color,box-shadow,color] duration-300 max-[820px]:pl-[max(1.25rem,var(--hokago-safe-left))] max-[820px]:pr-[max(0.75rem,var(--hokago-safe-right))] ${
-        scrolled
-          ? "bg-paper/70 text-ink backdrop-blur-2xl backdrop-saturate-150"
-          : overArt
-            ? "bg-gradient-to-b from-black/50 to-transparent text-white"
-            : "text-ink"
-      }`}
-    >
-      <div className="flex items-center gap-8">
-        <button
-          className="brand flex items-center gap-2 font-display text-[20px] font-bold"
-          onClick={(e) => go(paths.home(), e)}
-        >
-          <LogoMark className="h-6 w-6" />
-          hokago
+    <>
+    <nav className={`fixed inset-x-0 top-0 z-[60] flex h-[calc(4rem+var(--hokago-safe-top))] items-center gap-6 transition-[background-color,box-shadow] duration-300 ${solid ? "bg-[#0B0B0C]/95 shadow-[0_1px_0_rgba(255,255,255,.06)] backdrop-blur-xl" : "bg-[linear-gradient(180deg,rgba(0,0,0,.6),transparent)]"} pl-[max(var(--gutter),var(--hokago-safe-left))] pr-[max(var(--gutter),var(--hokago-safe-right))] pt-[var(--hokago-safe-top)] max-[820px]:gap-2`}>
+      <button
+        className="brand flex items-center gap-2 pr-2 font-display text-[22px] font-bold tracking-[-0.01em] text-white max-[820px]:text-[20px]"
+        onClick={(e) => go(paths.home(), e)}
+      >
+        <span className="flex h-[30px] w-[30px] items-center justify-center rounded-[9px] bg-wii">
+          <LogoMark className="h-[22px] w-[22px]" />
+        </span>
+        hokago
+      </button>
+      <div className="flex max-[820px]:hidden">
+        <button className={linkCls(route.view === "home")} onClick={(e) => go(paths.home(), e)}>
+          Home
         </button>
-        <div className="flex gap-1 max-[820px]:hidden">
-          <button className={linkCls(route.view === "home")} onClick={(e) => go(paths.home(), e)}>
-            Home
-          </button>
-          {libraries.map((lib) => (
-            <button
-              key={lib.id}
-              className={linkCls(route.view === "library" && route.libraryId === lib.id)}
-              onClick={(e) => go(paths.library(lib.id), e)}
-            >
-              {lib.name}
-            </button>
-          ))}
-        </div>
-      </div>
-      <div className="flex items-center gap-1">
-        {/* Mobile: a hamburger reveals Home + libraries — the pill's library
-            links are hidden below 820px and must stay reachable on phones. */}
-        <div className="relative max-[820px]:block hidden">
+        {libraries.map((lib) => (
           <button
-            className={iconBtn(navOpen)}
-            title="Libraries"
-            aria-label="Libraries"
-            onClick={() => setNavOpen((o) => !o)}
+            key={lib.id}
+            className={linkCls(route.view === "library" && route.libraryId === lib.id)}
+            onClick={(e) => go(paths.library(lib.id), e)}
           >
-            <Icon name="lib" className="h-[17px] w-[17px]" />
+            {lib.name}
+          </button>
+        ))}
+      </div>
+      <div className="ml-auto flex items-center gap-1">
+        <span className="mr-3 text-[14px] font-semibold tabular-nums text-ink-3 max-[1000px]:hidden">{clock.time} {clock.rest.split(" · ")[0]}</span>
+        {/* phones: the library tabs fold into this menu */}
+        <div className="relative hidden max-[820px]:block">
+          <button className={iconBtn(navOpen)} title="Libraries" aria-label="Libraries" onClick={() => setNavOpen((o) => !o)}>
+            <Icon name="lib" className="h-[18px] w-[18px]" />
           </button>
           {navOpen && (
             <div className="panel absolute right-0 top-[48px] w-[220px] overflow-hidden rounded-panel py-1.5">
               <button
-                className="flex w-full items-center gap-2.5 px-4 py-2.5 text-left text-meta font-medium text-ink transition-colors hover:bg-wii/8 hover:text-wii-deep"
+                className={menuItem}
                 onClick={() => {
                   setNavOpen(false);
                   navigate(paths.home());
@@ -143,7 +133,7 @@ export function TopNav() {
               {libraries.map((lib) => (
                 <button
                   key={lib.id}
-                  className="flex w-full items-center gap-2.5 px-4 py-2.5 text-left text-meta font-medium text-ink transition-colors hover:bg-wii/8 hover:text-wii-deep"
+                  className={menuItem}
                   onClick={() => {
                     setNavOpen(false);
                     navigate(paths.library(lib.id));
@@ -156,37 +146,22 @@ export function TopNav() {
             </div>
           )}
         </div>
-        <span className="mr-2 font-display text-meta tabular-nums opacity-60 max-[820px]:hidden">{clock}</span>
         {downloads && (
-          <button
-            className={iconBtn(route.view === "downloads")}
-            title="Downloads"
-            aria-label="Downloads"
-            onClick={(e) => go(paths.downloads(), e)}
-          >
-            <Icon name="download" className="h-[17px] w-[17px]" />
+          <button className={iconBtn(route.view === "downloads")} title="Downloads" aria-label="Downloads" onClick={(e) => go(paths.downloads(), e)}>
+            <Icon name="download" className="h-[18px] w-[18px]" />
           </button>
         )}
-        <button
-          className={iconBtn(route.view === "party")}
-          title="Watch party"
-          aria-label="Join a watch party"
-          onClick={(e) => go(paths.party(), e)}
-        >
-          <Icon name="users" className="h-[17px] w-[17px]" />
+        <button className={iconBtn(route.view === "party")} title="Watch party" aria-label="Join a watch party" onClick={(e) => go(paths.party(), e)}>
+          <Icon name="users" className="h-[18px] w-[18px]" />
         </button>
-        <button
-          className={iconBtn(route.view === "search")}
-          title="Search"
-          aria-label="Search"
-          onClick={(e) => go(paths.search(), e)}
-        >
-          <Icon name="search" className="h-[17px] w-[17px]" />
+        <button className={iconBtn(route.view === "search")} title="Search" aria-label="Search" onClick={(e) => go(paths.search(), e)}>
+          <Icon name="search" className="h-[18px] w-[18px]" />
         </button>
         <div ref={menuRef} className="relative">
           <button
-            className="wii-btn ml-2 flex h-[34px] w-[34px] items-center justify-center overflow-hidden rounded-full font-display text-meta font-bold text-white transition-[box-shadow,transform] duration-150 hover:shadow-wii-ring active:scale-95"
+            className="ml-2 flex h-9 w-9 items-center justify-center overflow-hidden rounded-full bg-wii-deep font-display text-meta font-bold text-white transition-opacity hover:opacity-85"
             title={profile?.name ?? "account"}
+            aria-label="Account menu"
             onClick={() => setMenuOpen((o) => !o)}
           >
             {profile?.avatarPath ? (
@@ -197,36 +172,25 @@ export function TopNav() {
           </button>
           {menuOpen && (
             <div className="panel absolute right-0 top-[48px] w-[220px] overflow-hidden rounded-panel py-1.5">
-              <div className="flex items-center gap-2.5 border-b border-line/70 px-4 pb-2.5 pt-2">
-                {profile?.avatarPath && (
-                  <img src={profile.avatarPath} alt="" className="h-6 w-6 rounded-full object-cover" />
-                )}
+              <div className="flex items-center gap-2.5 border-b border-white/[.07] px-4 pb-2.5 pt-2">
+                {profile?.avatarPath && <img src={profile.avatarPath} alt="" className="h-6 w-6 rounded-full object-cover" />}
                 <div className="min-w-0">
                   <div className="truncate text-meta font-bold text-ink">{profile?.name ?? "…"}</div>
                   <div className="text-small text-ink-3">{isAdmin ? "Admin" : "Member"}</div>
                 </div>
               </div>
               {/* the toggles you set once and forget live here, not in the bar */}
-              <button
-                onClick={toggle}
-                className="flex w-full items-center gap-2.5 px-4 py-2.5 text-left text-meta font-medium text-ink transition-colors hover:bg-wii/8 hover:text-wii-deep"
-              >
+              <button onClick={toggle} className={menuItem}>
                 <Icon name={enabled ? "vol" : "mute"} className="h-4 w-4" />
                 {enabled ? "Sounds on" : "Sounds off"}
               </button>
-              <div className="my-1 h-px bg-line" />
-              <button
-                onClick={() => navigate(paths.prefs())}
-                className="flex w-full items-center gap-2.5 px-4 py-2.5 text-left text-meta font-medium text-ink transition-colors hover:bg-wii/8 hover:text-wii-deep"
-              >
+              <div className="my-1 h-px bg-white/[.07]" />
+              <button onClick={() => navigate(paths.prefs())} className={menuItem}>
                 <Icon name="gear" className="h-4 w-4" />
                 Preferences
               </button>
               {isAdmin && (
-                <button
-                  onClick={() => navigate(paths.admin())}
-                  className="flex w-full items-center gap-2.5 px-4 py-2.5 text-left text-meta font-medium text-ink transition-colors hover:bg-wii/8 hover:text-wii-deep"
-                >
+                <button onClick={() => navigate(paths.admin())} className={menuItem}>
                   <Icon name="grid" className="h-4 w-4" />
                   Admin panel
                 </button>
@@ -240,7 +204,7 @@ export function TopNav() {
                   location.assign("/login");
                 }}
               >
-                <Icon name="back" className="h-4 w-4 rotate-180" />
+                <Icon name="next" className="h-4 w-4" />
                 Sign out
               </button>
             </div>
@@ -248,5 +212,6 @@ export function TopNav() {
         </div>
       </div>
     </nav>
+    </>
   );
 }

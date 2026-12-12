@@ -549,7 +549,7 @@ export function DownloadsView({ seriesId = null }: { seriesId?: string | null })
                       {busy > 0 && <> · {busy} downloading</>}
                     </div>
                   </div>
-                  <Icon name="back" className="h-4 w-4 rotate-180 text-ink-3" />
+                  <Icon name="next" className="h-4 w-4 text-ink-3" />
                 </button>
               </li>
             );

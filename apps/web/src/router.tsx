@@ -1,4 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 
 export type Route =
   | { view: "home" }
@@ -63,23 +64,63 @@ export const paths = {
     }${partyId ? `&party=${partyId}` : ""}`,
 };
 
-const RouterCtx = createContext<{ route: Route; navigate: (path: string) => void } | null>(null);
+type HistState = { idx: number; y: number };
+const histState = (): HistState => ({ idx: 0, y: 0, ...(history.state as Partial<HistState> | null) });
+
+/** Pages swap in one synchronous render: no crossfade, no snapshot of the nav scaling between two sizes. */
+function transition(update: () => void) {
+  flushSync(update);
+}
+
+/** Restore a scroll offset once the page is tall enough to hold it (cached views render instantly; fresh ones need a few frames). */
+function restoreScroll(y: number) {
+  let tries = 0;
+  const step = () => {
+    const max = document.documentElement.scrollHeight - innerHeight;
+    if (max >= y || tries++ > 40) {
+      scrollTo(0, Math.min(y, Math.max(0, max)));
+      return;
+    }
+    requestAnimationFrame(step);
+  };
+  step();
+}
+
+const RouterCtx = createContext<{ route: Route; navigate: (path: string) => void; back: () => void } | null>(null);
 
 export function RouterProvider({ children }: { children: ReactNode }) {
   const [route, setRoute] = useState<Route>(() => parse(location.pathname, location.search));
 
   useEffect(() => {
-    const onPop = () => setRoute(parse(location.pathname, location.search));
+    history.scrollRestoration = "manual";
+    if (history.state == null) history.replaceState({ idx: 0, y: 0 }, "");
+    const onPop = () => {
+      const { y } = histState();
+      transition(() => setRoute(parse(location.pathname, location.search)));
+      restoreScroll(y);
+    };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
   }, []);
 
   const navigate = useCallback((path: string) => {
-    history.pushState(null, "", path);
-    setRoute(parse(location.pathname, location.search));
+    const cur = histState();
+    // remember where we were, so Back lands on the same row
+    history.replaceState({ ...cur, y: scrollY }, "");
+    history.pushState({ idx: cur.idx + 1, y: 0 }, "", path);
+    transition(() => {
+      setRoute(parse(location.pathname, location.search));
+      scrollTo(0, 0);
+    });
   }, []);
 
-  const value = useMemo(() => ({ route, navigate }), [route, navigate]);
+  // Back to wherever you came from inside hokago; Home when the page was opened directly.
+  const back = useCallback(() => {
+    if (histState().idx > 0) history.back();
+    else navigate(paths.home());
+  }, [navigate]);
+
+  const value = useMemo(() => ({ route, navigate, back }), [route, navigate, back]);
   return <RouterCtx.Provider value={value}>{children}</RouterCtx.Provider>;
 }
 

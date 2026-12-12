@@ -1,7 +1,6 @@
-import { useRef } from "react";
+import { useRef, useState } from "react";
 import { Icon, type IconName } from "./icons";
 import { useWiiSound } from "./useWiiSound";
-import { spawnStar, useReducedMotion, zoomOpen } from "./effects";
 import { useDownloadedIds } from "../downloads";
 import { useOnline } from "../useConnectivity";
 
@@ -59,103 +58,106 @@ export function Tile({
 }) {
   const artRef = useRef<HTMLDivElement>(null);
   const s = useWiiSound();
-  const reduced = useReducedMotion();
   // A movie, an episode, or a show with something saved on this device.
   const ids = useDownloadedIds();
   const downloaded = ids.has(item.id);
   // Offline, only what can open greys in — like a music app's offline library.
   const unavailable = !useOnline() && !downloaded && !(item.detailId && ids.has(item.detailId));
-
-  const onMove = (e: React.PointerEvent) => {
-    if (reduced) return;
-    const el = e.currentTarget as HTMLElement;
-    const r = el.getBoundingClientRect();
-    const rx = ((e.clientY - r.top) / r.height - 0.5) * -7;
-    const ry = ((e.clientX - r.left) / r.width - 0.5) * 7;
-    if (artRef.current) artRef.current.style.transform = `rotateX(${rx}deg) rotateY(${ry}deg)`;
+  const card = !!item.landscape;
+  const upNext = item.badge === "Up next";
+  // nothing on the server yet: quieter art instead of a pill on every poster
+  const notHere = item.badge === "Not downloaded";
+  // what the image turned out to be: tiny placeholders count as missing, and a
+  // landscape frame in a poster slot is shown whole over a blur of itself
+  const [shape, setShape] = useState<"ok" | "bad" | "wide">("ok");
+  const onArt = (img: HTMLImageElement) => {
+    img.classList.add("ok");
+    const { naturalWidth: w, naturalHeight: h } = img;
+    if (w < 120) setShape("bad");
+    else if (!card && w / h > 1.05) setShape("wide");
   };
-  const onLeave = () => {
-    if (artRef.current) artRef.current.style.transform = "";
-  };
+  const posterUrl = shape === "bad" ? null : item.posterUrl;
 
   return (
     <button
-      className={`tile group w-full bg-transparent text-left transition-[transform,opacity,filter] duration-300 ease-snap ${
-        unavailable
-          ? "pointer-events-none cursor-default opacity-35 grayscale"
-          : "cursor-pointer hover:-translate-y-2 active:translate-y-[-3px] active:scale-[.98]"
-      }`}
-      style={{ perspective: 640 }}
+      className={`group block w-full text-left ${unavailable ? "pointer-events-none cursor-default opacity-35 grayscale" : "cursor-pointer"}`}
       disabled={unavailable}
-      aria-label={unavailable ? `${item.title}, not downloaded` : undefined}
+      aria-label={unavailable ? `${item.title}, not downloaded` : item.title}
+      title={notHere ? "Not on this server yet" : undefined}
       onPointerEnter={() => {
         s.hover();
         onPrefetch?.(item);
       }}
-      onPointerMove={onMove}
-      onPointerLeave={onLeave}
       onContextMenu={(e) => {
         e.preventDefault();
         onContextMenu?.(item, e.clientX, e.clientY);
       }}
-      onClick={(e) => {
+      onClick={() => {
         s.select();
-        if (!reduced) spawnStar(e.clientX, e.clientY);
-        if (artRef.current) zoomOpen(artRef.current, () => onOpen(item, artRef.current!), reduced);
+        if (artRef.current) onOpen(item, artRef.current);
       }}
     >
-      {/* wii channel: glossy white frame, art floats inside */}
       <div
         ref={artRef}
-        className={`art relative rounded-[20px] bg-card p-[5px] shadow-panel transition-shadow duration-200 [transform-style:preserve-3d] group-hover:shadow-wii-ring ${reduced ? "" : "group-hover:animate-wiipulse"}`}
+        className={`tile-art relative flex ${card ? "aspect-video" : "aspect-[2/3]"} items-center justify-center overflow-hidden rounded-[10px] ${
+          posterUrl ? "bg-paper-2" : HUE_CLASS[hueFor(item.id)]
+        } ${notHere ? "opacity-55 saturate-[.6]" : ""}`}
       >
-        <div
-          className={`relative flex ${item.landscape ? "aspect-video" : "aspect-[2/3]"} items-center justify-center overflow-hidden rounded-[15px] ${item.posterUrl ? "bg-paper-2" : HUE_CLASS[hueFor(item.id)]}`}
-        >
-          {item.posterUrl ? (
-            <img src={item.posterUrl} alt={item.title} className="h-full w-full object-cover" loading="lazy" />
-          ) : (
-            <>
-              <span className="pointer-events-none absolute inset-x-0 top-0 z-[1] h-[46%] bg-gradient-to-b from-white/42 via-white/8 to-transparent" />
-              <Icon
-                name={iconFor(item.id)}
-                className="relative z-[2] h-[38%] w-[38%] text-white opacity-95 drop-shadow-[0_2px_4px_rgba(90,50,30,.22)]"
-              />
-            </>
-          )}
-          <span className="pointer-events-none absolute inset-0 z-[1] rounded-[15px] ring-1 ring-inset ring-white/20" />
-
-          {item.badge && (
-            <span className="absolute left-2 top-2 z-[3] rounded-full bg-white/95 px-2 py-[3px] text-small dark:bg-paper font-bold text-wii-ink shadow-[0_2px_6px_-2px_rgba(60,40,30,0.4)]">
-              {item.badge}
-            </span>
-          )}
-          {downloaded && (
-            <span
-              className="absolute right-2 top-2 z-[3] flex h-6 w-6 items-center justify-center rounded-full bg-wii-deep text-white shadow-[0_2px_6px_-2px_rgba(60,40,30,0.4)]"
-              title="Downloaded"
-              aria-label="Downloaded"
-            >
-              <Icon name="download" className="h-3.5 w-3.5" />
-            </span>
-          )}
-          {item.progress != null && (
-            <span className="absolute inset-x-2 bottom-2 z-[3] h-[5px] overflow-hidden rounded-full bg-black/25 shadow-[inset_0_1px_2px_rgba(0,0,0,0.2)]">
-              <b
-                className="block h-full rounded-full bg-gradient-to-r from-wii-2 to-wii shadow-[0_0_6px_rgba(79,184,224,0.9)]"
-                style={{ width: `${Math.round(item.progress * 100)}%` }}
-              />
-            </span>
-          )}
-        </div>
+        {posterUrl ? (
+          <>
+            {shape === "wide" && (
+              <img src={posterUrl} alt="" className="absolute inset-0 h-full w-full scale-125 object-cover blur-xl brightness-[.6]" />
+            )}
+            <img
+              src={posterUrl}
+              alt=""
+              loading="lazy"
+              className={`fade-img absolute inset-x-0 top-0 w-full ${
+                shape === "wide"
+                  ? "bottom-0 m-auto h-auto max-h-full object-contain"
+                  : card
+                    ? "h-[124%] object-cover object-top" // frame grabs: burned-in subtitles fall off the bottom
+                    : "h-full object-cover"
+              }`}
+              onLoad={(e) => onArt(e.currentTarget)}
+              onError={() => setShape("bad")}
+              ref={(el) => {
+                // already decoded (cached): show it now, no fade — revisiting a page shouldn't blink every poster
+                if (el?.complete && el.naturalWidth && !el.classList.contains("ok")) {
+                  el.style.transition = "none";
+                  onArt(el);
+                }
+              }}
+            />
+          </>
+        ) : (
+          <Icon name={iconFor(item.id)} className="relative h-[34%] w-[34%] text-white/90" />
+        )}
+        {downloaded && (
+          <span
+            className="absolute right-2 top-2 flex h-6 w-6 items-center justify-center rounded-full bg-wii-deep text-white"
+            title="Downloaded"
+            aria-label="Downloaded"
+          >
+            <Icon name="download" className="h-3.5 w-3.5" />
+          </span>
+        )}
+        {item.badge && !upNext && !notHere && (
+          <span className="absolute left-2 top-2 rounded-[4px] bg-black/70 px-2 py-[3px] text-[11px] font-bold text-white">{item.badge}</span>
+        )}
+        {item.progress != null && (
+          <span className="absolute inset-x-0 bottom-0 h-1 bg-white/20">
+            <b className="block h-full bg-wii" style={{ width: `${Math.round(item.progress * 100)}%` }} />
+          </span>
+        )}
       </div>
-      <div
-        className="t-name mt-2.5 overflow-hidden text-ellipsis whitespace-nowrap px-1 text-card-title font-bold text-ink transition-colors group-hover:text-wii-deep"
-        title={item.title}
-      >
+      <div className="mt-2.5 truncate text-[15px] font-semibold text-ink transition-colors group-hover:text-wii max-[820px]:text-[14px]" title={item.title}>
         {item.title}
       </div>
-      <div className="t-sub mt-0.5 truncate px-1 text-small text-ink-3">{item.subLabel}</div>
+      <div className="mt-0.5 truncate text-[13px] font-medium tabular-nums text-ink-3">
+        {upNext ? <span className="font-semibold text-wii">Up next · </span> : null}
+        {item.subLabel}
+      </div>
     </button>
   );
 }

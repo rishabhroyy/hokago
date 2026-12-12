@@ -13,25 +13,34 @@ import { cardToTile } from "../ui/tile-mapping";
 import { useWiiSound } from "../ui/useWiiSound";
 import { useStaggerEntrance } from "../ui/effects";
 
+// Last shelf seen per library: tab switches and Back render instantly, then refresh.
+const libCache = new Map<string, { library: LibrarySummary | null; items: MediaCard[] }>();
+
 export function LibraryView({ libraryId }: { libraryId: string }) {
   const { navigate } = useRouter();
   const s = useWiiSound();
-  const [library, setLibrary] = useState<LibrarySummary | null>(null);
-  const [items, setItems] = useState<MediaCard[]>([]);
-  const [loaded, setLoaded] = useState(false);
+  const warm = libCache.get(libraryId);
+  const [library, setLibrary] = useState<LibrarySummary | null>(warm?.library ?? null);
+  const [items, setItems] = useState<MediaCard[]>(warm?.items ?? []);
+  const [loaded, setLoaded] = useState(warm != null);
   const gridRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    setLoaded(false);
     fetchLibraries()
-      .then((libs) => setLibrary(libs.find((l) => l.id === libraryId) ?? null))
+      .then((libs) => {
+        const lib = libs.find((l) => l.id === libraryId) ?? null;
+        setLibrary(lib);
+        libCache.set(libraryId, { items: libCache.get(libraryId)?.items ?? [], library: lib });
+      })
       .catch(() => {});
     fetchLibraryItems(libraryId)
       .then((list) => {
         // Downloaded titles (files on the box) lead the tab; everything else
         // keeps the server's sortTitle order. Stable sort = each group's
         // internal order is untouched.
-        setItems(list.sort((a, b) => Number(b.isDownloaded) - Number(a.isDownloaded)));
+        const sorted = list.sort((a, b) => Number(b.isDownloaded) - Number(a.isDownloaded));
+        libCache.set(libraryId, { library: libCache.get(libraryId)?.library ?? null, items: sorted });
+        setItems(sorted);
         setLoaded(true);
       })
       .catch(() => setLoaded(true));

@@ -10,6 +10,8 @@ export interface PrimaryProfile {
 // No profile-picker UI exists yet (multi-profile support is unbuilt on
 // the frontend) — every view just operates as the account's first profile.
 let cached: Promise<PrimaryProfile | null> | null = null;
+// the last resolved value, so a freshly mounted view starts with it instead of a null first render
+let settled: PrimaryProfile | null | undefined;
 
 // Last profile the server named — offline there's no /profiles, and every
 // view keyed on the profile (title pages, downloads) must still open.
@@ -32,6 +34,7 @@ export function getPrimaryProfile(): Promise<PrimaryProfile | null> {
         const p = data?.[0];
         const profile = p ? { id: p.id, name: p.name, avatarPath: p.avatarPath ?? null } : null;
         if (profile) localStorage.setItem(LAST_KEY, JSON.stringify(profile));
+        settled = profile;
         return profile;
       })
       .catch(() => {
@@ -51,7 +54,7 @@ export function refreshPrimaryProfile() {
 }
 
 export function usePrimaryProfile(): PrimaryProfile | null {
-  const [profile, setProfile] = useState<PrimaryProfile | null>(null);
+  const [profile, setProfile] = useState<PrimaryProfile | null>(() => settled ?? null);
 
   useEffect(() => {
     const update = () => {

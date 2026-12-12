@@ -23,10 +23,10 @@
 <p align="center">
   a cozy, self-hosted home for your <b>movies</b>, <b>shows</b>, and <b>anime</b>.<br/>
   point it at your folders, and it does the rest — posters, subtitles, transcodes,<br/>
-  the works — wrapped in the cutest little wii-channel you ever did see.
+  the works — and lets the artwork do the talking.
 </p>
 
-<!-- screenshots go here! capture: home screen, detail page, player with subs, dark mode -->
+<!-- screenshots go here! capture: home screen, detail page, player with subs -->
 
 <br/>
 
@@ -39,7 +39,8 @@
 - **plays everything, the cheap way first.** direct play when possible, a fast copy-remux for HEVC-in-MKV, and full HLS transcoding only when it has to — with VAAPI, QSV, and NVENC hardware acceleration.
 - **scrub previews** — hover the seek bar and see where you're going, like a dvd chapter menu but cuter.
 - **watch parties.** one code, friends pile in, everyone plays and pauses together.
-- **continue watching, everywhere.** pick up on the tv exactly where you left off in bed. pair a tv with a 6-digit code — no typing passwords with a remote.
+- **continue watching, everywhere.** pick up on the tv exactly where you left off in bed — in the browser or in infuse.
+- **downloads for the road.** save episodes in the browser and watch offline; your progress syncs back when you reconnect.
 - **your server, your rules.** invite-code accounts, no email, no telemetry, no cloud. everything is served from your own origin — even the fonts.
 
 ## get it running
@@ -84,11 +85,20 @@ got a gpu? **intel/amd: nothing to do** — the containers already get `/dev/dri
 
 behind nginx, caddy, or another reverse proxy? add `HOKAGO_TRUST_PROXY=true` to your `.env` (it's in `example.env`, commented out) so login rate-limiting sees real client IPs instead of your proxy's. proxies must forward websocket `Upgrade` headers for watch parties and keep `Range` + `COOP`/`COEP` headers for streaming — caddy does both by default, nginx needs a couple of `proxy_set_header` lines (see [`AGENTS.md`](AGENTS.md)).
 
-updates are `docker compose pull && docker compose up -d`. hokago snapshots your database before every migration, so an update is never a one-way door.
+updates are `docker compose pull && docker compose up -d`. hokago snapshots your database before every migration, so an update is never a one-way door. (now and then a release changes the compose file itself — its [release notes](https://github.com/rishabhroyy/hokago/releases) will say so.)
+
+### watching in infuse
+
+hokago speaks enough jellyfin for [infuse](https://firecore.com/infuse) on iphone, ipad, mac and apple tv. the `hokago-jellyfin` service in the compose file is on by default, listening on port **8096**.
+
+1. in infuse: **add files → jellyfin**, address `http://<your server>:8096`
+2. log in with your hokago username and password — or `username/Profile` to watch as another profile
+
+progress and watched marks sync both ways with the web app. infuse direct-plays your files, so it handles formats the browser can't. already running real jellyfin on 8096? set `HOKAGO_JELLYFIN_PORT` in `.env` to another port. don't want it at all? comment the service out.
 
 ## the little things
 
-- **dark mode** — warm espresso, not cold blue. one toggle, remembered forever.
+- **dark, always** — no light mode, no toggle, just the art front and center.
 - **profiles with avatars** for everyone in the house.
 - **backups in one command** — database plus every poster and font, into one folder.
 - **an admin console** that shows you exactly what the worker bees are doing, queue by queue.

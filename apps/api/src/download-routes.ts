@@ -106,6 +106,7 @@ function toDownloadInfo(d: {
   targetHeight: number | null;
   targetBitrateKbps: number | null;
   subtitleTrackIds: string[];
+  audioStreamIndex: number | null;
   status: "QUEUED" | "PROCESSING" | "READY" | "FAILED";
   sizeBytes: bigint | null;
   error: string | null;
@@ -121,6 +122,7 @@ function toDownloadInfo(d: {
     targetHeight: d.targetHeight,
     targetBitrateKbps: d.targetBitrateKbps,
     subtitleTrackIds: d.subtitleTrackIds,
+    audioStreamIndex: d.audioStreamIndex,
     status: d.status,
     sizeBytes: d.sizeBytes === null ? null : Number(d.sizeBytes),
     error: d.error,
@@ -141,7 +143,7 @@ export async function registerDownloadRoutes(app: ZodFastifyInstance): Promise<v
       },
     },
     async (req, reply) => {
-      const { mediaItemId, mediaFileId, deviceId, variant, subtitleTrackIds } = req.body;
+      const { mediaItemId, mediaFileId, deviceId, variant, subtitleTrackIds, audioStreamIndex } = req.body;
 
       const device = await db.device.findUnique({ where: { id: deviceId } });
       const linked = device
@@ -181,6 +183,11 @@ export async function registerDownloadRoutes(app: ZodFastifyInstance): Promise<v
         return reply.code(422).send({ error: "at most one bitmap subtitle track can be burned in per download" });
       }
 
+      if (audioStreamIndex !== undefined) {
+        const audio = await db.mediaStream.findFirst({ where: { mediaFileId, type: "AUDIO", streamIndex: audioStreamIndex } });
+        if (!audio) return reply.code(404).send({ error: "audio track not found on this file" });
+      }
+
       const targetHeight = variant.kind === "transcode" ? clampCap(variant.maxHeight, 64, 4320, null) : null;
       const targetBitrateKbps =
         variant.kind === "transcode" ? clampCap(variant.maxBitrateKbps, 200, 100_000, null) : null;
@@ -195,6 +202,7 @@ export async function registerDownloadRoutes(app: ZodFastifyInstance): Promise<v
           targetHeight,
           targetBitrateKbps,
           subtitleTrackIds: selected,
+          audioStreamIndex: variant.kind === "transcode" ? (audioStreamIndex ?? null) : null,
           status: "QUEUED",
         },
       });

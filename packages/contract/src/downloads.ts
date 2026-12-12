@@ -25,6 +25,8 @@ export const DownloadCreateBody = z.object({
    * possible on a TRANSCODE variant, where it is burned into the encode.
    */
   subtitleTrackIds: z.array(z.string()).optional(),
+  /** Absolute stream index of the audio track to encode into a TRANSCODE variant (default: the first). */
+  audioStreamIndex: z.number().int().nonnegative().optional(),
 });
 export type DownloadCreateBody = z.infer<typeof DownloadCreateBody>;
 
@@ -37,6 +39,7 @@ export const DownloadInfo = z.object({
   targetHeight: z.number().int().nullable(),
   targetBitrateKbps: z.number().int().nullable(),
   subtitleTrackIds: z.array(z.string()),
+  audioStreamIndex: z.number().int().nullable(),
   status: z.enum(["QUEUED", "PROCESSING", "READY", "FAILED"]),
   sizeBytes: z.number().nullable(),
   error: z.string().nullable(),

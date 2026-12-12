@@ -18,6 +18,8 @@ export interface DownloadEncodeInput {
   hwaccel?: HwaccelState;
   /** Output video encoder — defaults to libx264; pickVideoEncoder selects the hw encoder when hwaccel is active. */
   videoCodec?: string;
+  /** Which audio track to keep, counted among audio streams only (`0:a:N`). Default 0. */
+  audioRelIndex?: number;
   /** Source video codec + bit depth — 10-bit HEVC needs a different nvenc decode path. */
   sourceVideoCodec?: string | null;
   bitDepth?: number | null;
@@ -62,7 +64,7 @@ export function buildDownloadArgs(input: DownloadEncodeInput): string[] {
   const hwTail = input.hwaccel ? hwEncodeFilterTail(input.hwaccel) : [];
   if (hwTail.length > 0) videoFilters.push(...hwTail);
 
-  const audioMap = "0:a:0?";
+  const audioMap = `0:a:${input.audioRelIndex ?? 0}?`;
   if (input.subtitleBurnIn) {
     const { streamIndex, bitmap } = input.subtitleBurnIn;
     const preChain = videoFilters.length > 0 ? videoFilters.join(",") : "null";

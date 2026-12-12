@@ -432,6 +432,9 @@ model Download {
   /// Subtitle tracks to package as sidecars (text formats only; a bitmap
   /// track is burned into a TRANSCODE variant instead).
   subtitleTrackIds String[]     @default([])
+  /// Absolute ffprobe index of the audio track to encode (TRANSCODE only —
+  /// a browser MP4 carries one usable track). Null = the file's first track.
+  audioStreamIndex Int?
   status        DownloadStatus @default(QUEUED)
   /// Directory under /config/downloads — set when the worker finishes.
   artifactPath  String?

@@ -16,7 +16,10 @@ import {
   resumeDownload,
   type DownloadQuality,
   type DownloadState,
+  downloadQualityPref,
+  type DownloadOptions,
 } from "../downloads";
+import { audioTrackLabel } from "../language-names";
 import { offlineEntries } from "../offline";
 import { paths, useRouter } from "../router";
 import { ContextMenu, type ContextMenuItem } from "./ContextMenu";
@@ -101,6 +104,30 @@ function manageItems(state: DownloadState, navigate: (p: string) => void, series
 }
 
 type Menu = { x: number; y: number; items: ContextMenuItem[] } | null;
+
+/**
+ * Menu items for a fresh download: one per quality, and when the file has
+ * several audio tracks, one per quality × track (a transcoded copy carries a
+ * single track; "original" is the file as-is, every track included).
+ */
+function startItems(
+  o: DownloadOptions,
+  qualities: DownloadQuality[],
+  start: (q: DownloadQuality | undefined, audio: number | undefined) => void,
+): ContextMenuItem[] {
+  const multiAudio = o.audioTracks.length > 1;
+  // The preferred/default track first.
+  const tracks = [...o.audioTracks].sort((a, b) => Number(b.streamIndex === o.defaultAudio) - Number(a.streamIndex === o.defaultAudio));
+  return qualities.flatMap((q) =>
+    !multiAudio || q === "original"
+      ? [{ label: QUALITY_LABEL[q], icon: "download" as const, onClick: () => start(q, undefined) }]
+      : tracks.map((t) => ({
+          label: qualities.length > 1 ? `${QUALITY_LABEL[q]} · ${audioTrackLabel(t)}` : audioTrackLabel(t),
+          icon: "download" as const,
+          onClick: () => start(q, t.streamIndex),
+        })),
+  );
+}
 const at = (e: MouseEvent<HTMLElement>) => {
   const r = e.currentTarget.getBoundingClientRect();
   return { x: r.left, y: r.bottom + 8 };
@@ -118,9 +145,9 @@ export function TitleDownloadButton({ item, profileId }: { item: MediaItemDetail
   const [menu, setMenu] = useState<Menu>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const start = async (quality?: DownloadQuality) => {
+  const start = async (quality?: DownloadQuality, audio?: number) => {
     setError(null);
-    const res = await downloadItem(item, null, profileId, quality);
+    const res = await downloadItem(item, null, profileId, quality, audio);
     if ("error" in res) setError(res.error);
   };
 
@@ -129,11 +156,8 @@ export function TitleDownloadButton({ item, profileId }: { item: MediaItemDetail
     const pos = at(e);
     if (state.status !== "none") return setMenu({ ...pos, items: manageItems(state, navigate, null) });
     const options = item.mediaFileId ? await fetchDownloadOptions(item.id, item.mediaFileId).catch(() => null) : null;
-    if (!options || options.qualities.length <= 1) return void start(options?.qualities[0]);
-    setMenu({
-      ...pos,
-      items: options.qualities.map((q) => ({ label: QUALITY_LABEL[q], icon: "download" as const, onClick: () => void start(q) })),
-    });
+    if (!options || (options.qualities.length <= 1 && options.audioTracks.length <= 1)) return void start(options?.qualities[0]);
+    setMenu({ ...pos, items: startItems(options, options.qualities, (q, a) => void start(q, a)) });
   };
 
   const pct = state.status === "saving" || state.status === "paused" ? state.pct : null;
@@ -163,10 +187,19 @@ export function EpisodeDownloadButton({ item, ep, profileId }: { item: MediaItem
   const [menu, setMenu] = useState<Menu>(null);
   if (!ep.mediaFileId) return null;
 
-  const onClick = (e: MouseEvent<HTMLButtonElement>) => {
+  const onClick = async (e: MouseEvent<HTMLButtonElement>) => {
     e.stopPropagation();
     s.select();
-    if (state.status === "none") return void downloadItem(item, ep, profileId);
+    if (state.status === "none") {
+      // Several audio tracks (dub + original): ask which one. Quality stays the remembered pick.
+      const pos = at(e);
+      const options = await fetchDownloadOptions(ep.id, ep.mediaFileId!).catch(() => null);
+      const pref = downloadQualityPref();
+      const q = options && pref && options.qualities.includes(pref) ? pref : options?.qualities[0];
+      // "original" is the file as-is, every track included — nothing to choose.
+      if (!options || !q || q === "original" || options.audioTracks.length <= 1) return void downloadItem(item, ep, profileId);
+      return setMenu({ ...pos, items: startItems(options, [q], (qq, a) => void downloadItem(item, ep, profileId, qq, a)) });
+    }
     setMenu({ ...at(e), items: manageItems(state, navigate, item.id) });
   };
 

@@ -17,6 +17,8 @@ import type { DownloadArtifactManifest, DownloadInfo } from "@hokago/contract/do
 import { api, storeDeviceId } from "./api-client";
 import { fetchMediaItemDetail, keepDetailOffline, pruneDetailSnapshots, type MediaItemDetail } from "./browse-api";
 import { BROWSER_DEVICE_PROFILE } from "./device-profile";
+import { loadTrackPrefs, matchAudioPref, saveAudioPref } from "./track-prefs";
+import type { AudioTrackInfo } from "@hokago/contract/media-files";
 import { ensureDeviceRegistered } from "./device";
 import {
   qualityOptions,
@@ -221,6 +223,10 @@ export function setDownloadQualityPref(q: DownloadQuality): void {
 
 export interface DownloadOptions {
   qualities: DownloadQuality[];
+  /** The file's audio tracks; a transcoded download carries exactly one. */
+  audioTracks: AudioTrackInfo[];
+  /** The track the player would pick: the saved audio preference, else the file's default. */
+  defaultAudio: number | null;
   /** Text subtitle tracks packaged as sidecars (bitmap ones can't be carried on a browser download). */
   subtitleTrackIds: string[];
 }
@@ -230,8 +236,12 @@ export async function fetchDownloadOptions(mediaItemId: string, mediaFileId: str
   const { data } = await api.GET("/media-items/{id}/files", { params: { path: { id: mediaItemId } } });
   const file = data?.find((f) => f.mediaFileId === mediaFileId);
   if (!file) return null;
+  const audio = file.audioTracks;
+  const def = matchAudioPref(audio, loadTrackPrefs().audio) ?? audio.find((t) => t.isDefault) ?? audio[0];
   return {
     qualities: qualityOptions(file, BROWSER_DEVICE_PROFILE.supportedVideoCodecs),
+    audioTracks: audio,
+    defaultAudio: def?.streamIndex ?? null,
     subtitleTrackIds: file.subtitleTracks.filter((t) => !t.requiresBurnIn).map((t) => t.id),
   };
 }
@@ -245,6 +255,8 @@ export async function startDownload(opts: {
   mediaFileId: string;
   quality: DownloadQuality;
   subtitleTrackIds: string[];
+  /** Transcode only: the one audio track to encode. */
+  audioStreamIndex?: number | null;
   meta: Omit<EntryMeta, "downloadId" | "mediaItemId" | "mediaFileId" | "quality">;
 }): Promise<{ downloadId: string } | { error: string }> {
   // Never blocks — the prompt is advice, shown once alongside the first download.
@@ -263,6 +275,7 @@ export async function startDownload(opts: {
         deviceId,
         variant: variantFor(opts.quality),
         subtitleTrackIds: opts.subtitleTrackIds,
+        ...(opts.quality !== "original" && opts.audioStreamIndex != null ? { audioStreamIndex: opts.audioStreamIndex } : {}),
       },
     });
   };
@@ -301,6 +314,7 @@ export async function downloadItem(
   ep: EpisodeCard | null,
   profileId: string | null,
   quality?: DownloadQuality,
+  audioStreamIndex?: number,
 ): Promise<{ downloadId: string } | { error: string }> {
   const mediaItemId = ep?.id ?? item.id;
   const mediaFileId = ep ? ep.mediaFileId : item.mediaFileId;
@@ -308,6 +322,11 @@ export async function downloadItem(
   const options = await fetchDownloadOptions(mediaItemId, mediaFileId).catch(() => null);
   if (!options || options.qualities.length === 0) return { error: "this can't be downloaded in this browser" };
   if (quality) setDownloadQualityPref(quality);
+  if (audioStreamIndex !== undefined) {
+    // An explicit pick becomes the audio preference — the player and later downloads follow it.
+    const t = options.audioTracks.find((x) => x.streamIndex === audioStreamIndex);
+    if (t) saveAudioPref({ streamIndex: t.streamIndex, id: null, lang: t.lang, title: t.title });
+  }
   const pref = quality ?? downloadQualityPref();
   const chosen = pref && options.qualities.includes(pref) ? pref : options.qualities[0];
   return startDownload({
@@ -315,6 +334,7 @@ export async function downloadItem(
     mediaFileId,
     quality: chosen,
     subtitleTrackIds: options.subtitleTrackIds,
+    audioStreamIndex: audioStreamIndex ?? options.defaultAudio,
     meta: {
       profileId,
       title: item.title,

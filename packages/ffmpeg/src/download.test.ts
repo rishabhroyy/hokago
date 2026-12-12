@@ -39,3 +39,9 @@ test("8-bit sources keep the generic cuda hwaccel decode", () => {
   assert.equal(args[args.indexOf("-hwaccel") + 1], "cuda");
   assert.equal(args.includes("hevc_cuvid"), false);
 });
+
+test("maps the chosen audio track (relative among audio streams), first by default", () => {
+  const map = (args: string[]) => args.filter((_, i) => args[i - 1] === "-map");
+  assert.deepEqual(map(buildDownloadArgs({ inputPath: "/in.mkv", outputPath: "/o.mp4" })), ["0:v:0", "0:a:0?"]);
+  assert.deepEqual(map(buildDownloadArgs({ inputPath: "/in.mkv", outputPath: "/o.mp4", audioRelIndex: 1 })), ["0:v:0", "0:a:1?"]);
+});

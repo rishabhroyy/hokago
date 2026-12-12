@@ -362,6 +362,7 @@ export function DownloadsView({ seriesId = null }: { seriesId?: string | null })
       mediaFileId: d.mediaFileId,
       quality: qualityOfRow(d),
       subtitleTrackIds: d.subtitleTrackIds,
+      audioStreamIndex: d.audioStreamIndex,
       meta: meta ?? { profileId, title: r.info.title, kind: "MOVIE", posterUrl: r.info.posterUrl, durationMs: null },
     });
     if ("error" in res) setError(res.error);

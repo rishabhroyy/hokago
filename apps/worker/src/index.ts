@@ -558,6 +558,13 @@ async function processDownload(job: Job<DownloadJobData>): Promise<void> {
         orderBy: { streamIndex: "asc" },
         select: { codec: true, bitDepth: true },
       });
+      // ffmpeg's `0:a:N` counts audio streams only — convert the absolute index.
+      const audioRelIndex =
+        download.audioStreamIndex === null
+          ? 0
+          : await db.mediaStream.count({
+              where: { mediaFileId: mediaFile.id, type: "AUDIO", streamIndex: { lt: download.audioStreamIndex } },
+            });
       const encode = (hw: HwaccelState | undefined) =>
         buildDownloadArgs({
           inputPath: mediaFile.path,
@@ -569,6 +576,7 @@ async function processDownload(job: Job<DownloadJobData>): Promise<void> {
             : undefined,
           hwaccel: hw,
           videoCodec: pickVideoEncoder(["h264"], hw),
+          audioRelIndex,
           sourceVideoCodec: videoStream?.codec ?? null,
           bitDepth: videoStream?.bitDepth ?? null,
         });

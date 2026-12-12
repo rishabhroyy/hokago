@@ -21,6 +21,7 @@ import { ensureDeviceRegistered } from "./device";
 import {
   qualityOptions,
   quotaMessage,
+  rateTracker,
   quotaShortfall,
   variantFor,
   type DownloadQuality,
@@ -38,7 +39,7 @@ import {
   type OfflineEntry,
   type OfflineSubtitle,
 } from "./offline";
-import { listLocal, opfsSupported, removeAllFiles, removeFiles, requestPersistence, saveFiles, storageEstimate, type FileSpec } from "./opfs";
+import { listLocal, opfsSupported, removeAllFiles, removeFiles, requestPersistence, saveFiles, stopFiles, storageEstimate, type FileSpec } from "./opfs";
 
 export type { DownloadQuality };
 
@@ -53,10 +54,16 @@ export interface DownloadActivity {
   downloadId: string;
   mediaItemId: string;
   mediaFileId: string;
-  phase: "building" | "saving" | "error";
+  phase: "building" | "saving" | "paused" | "error";
   received: number;
   total: number;
   error?: string;
+  /** Smoothed save speed while saving. */
+  bytesPerSec?: number;
+  /** While building: waiting in the server's queue vs being prepared. */
+  queued?: boolean;
+  /** While building: the server's prep progress 0-100, when it knows. */
+  prepPct?: number | null;
 }
 
 let activity: Record<string, DownloadActivity> = {};
@@ -126,7 +133,7 @@ export function useDownloadedIds(): Set<string> {
 
 export type DownloadState =
   | { status: "none" }
-  | { status: "preparing" | "saving"; downloadId: string; pct: number }
+  | { status: "preparing" | "saving" | "paused"; downloadId: string; pct: number }
   | { status: "error"; downloadId: string; error: string }
   | { status: "saved"; entry: OfflineEntry };
 
@@ -141,7 +148,7 @@ export function useDownloadState(mediaFileId: string | null): DownloadState {
   if (!a) return { status: "none" };
   if (a.phase === "error") return { status: "error", downloadId: a.downloadId, error: a.error ?? "download stopped" };
   const pct = a.total > 0 ? Math.min(100, Math.round((a.received / a.total) * 100)) : 0;
-  return { status: a.phase === "saving" ? "saving" : "preparing", downloadId: a.downloadId, pct };
+  return { status: a.phase === "building" ? "preparing" : a.phase, downloadId: a.downloadId, pct };
 }
 
 // ── pending jobs (survive reloads) ──────────────────────────────────────────
@@ -176,6 +183,26 @@ export function pendingDownloads(): EntryMeta[] {
 /** Display metadata of a job still in flight (null once saved or gone). */
 export function pendingMeta(downloadId: string): EntryMeta | null {
   return readPending()[downloadId] ?? null;
+}
+
+// ── paused jobs (survive reloads; the partial bytes stay in OPFS) ─────────
+
+const PAUSED_KEY = "hokago_paused_downloads";
+type PausedRec = { received: number; total: number };
+
+function readPaused(): Record<string, PausedRec> {
+  try {
+    return JSON.parse(localStorage.getItem(PAUSED_KEY) ?? "{}") as Record<string, PausedRec>;
+  } catch {
+    return {};
+  }
+}
+
+function setPaused(id: string, rec: PausedRec | null): void {
+  const map = readPaused();
+  if (rec) map[id] = rec;
+  else delete map[id];
+  localStorage.setItem(PAUSED_KEY, JSON.stringify(map));
 }
 
 // ── quality preference ──────────────────────────────────────────────────────
@@ -319,15 +346,22 @@ const POLL_MS = 2000;
 // Server-side transcodes of a long film can take a while; the job stays
 // pending past this and resumes polling on the next boot or Retry.
 const POLL_TIMEOUT_MS = 60 * 60 * 1000;
-const running = new Set<string>();
+// Each runJob owns a fresh token: pause/cancel delete it, and a resume sets a
+// new one, so a stale run (still awaiting) can tell it's no longer current.
+const running = new Map<string, symbol>();
 
-async function waitReady(id: string): Promise<"READY" | "FAILED" | "GONE" | "TIMEOUT"> {
+async function waitReady(
+  id: string,
+  alive: () => boolean,
+  onPoll: (d: { status: string; progress?: number | null }) => void,
+): Promise<"READY" | "FAILED" | "GONE" | "TIMEOUT"> {
   const started = Date.now();
   for (;;) {
-    if (!running.has(id)) return "TIMEOUT"; // cancelled meanwhile
+    if (!alive()) return "TIMEOUT"; // cancelled/paused meanwhile
     const { data, response } = await api.GET("/downloads/{id}", { params: { path: { id } } });
     if (response?.status === 404) return "GONE";
     if (data?.status === "READY" || data?.status === "FAILED") return data.status;
+    if (data && alive()) onPoll(data);
     if (Date.now() - started > POLL_TIMEOUT_MS) return "TIMEOUT";
     await new Promise((r) => setTimeout(r, POLL_MS));
   }
@@ -359,21 +393,28 @@ function fileSpecs(downloadId: string, m: DownloadArtifactManifest): { specs: Fi
 async function runJob(meta: EntryMeta): Promise<void> {
   const id = meta.downloadId;
   if (running.has(id)) return;
-  running.add(id);
+  const token = Symbol(id);
+  running.set(id, token);
+  const alive = () => running.get(id) === token;
   const base: DownloadActivity = { downloadId: id, mediaItemId: meta.mediaItemId, mediaFileId: meta.mediaFileId, phase: "building", received: 0, total: 0 };
   const fail = (message: string) => {
+    if (!alive()) return; // a stale run must not clobber a resumed one
     running.delete(id);
     setActivity(id, { ...base, phase: "error", error: message });
   };
-  setActivity(id, base);
+  // A resumed job keeps showing the bytes it already has.
+  const had = activity[id]?.received ?? 0;
+  setActivity(id, { ...base, received: had, total: activity[id]?.total ?? 0 });
 
   let status: Awaited<ReturnType<typeof waitReady>>;
   try {
-    status = await waitReady(id);
+    status = await waitReady(id, alive, (d) =>
+      patchActivity(id, { queued: d.status === "QUEUED", prepPct: d.progress ?? null }),
+    );
   } catch {
     return fail("server unreachable — it'll pick up again when you're back online");
   }
-  if (!running.has(id)) return;
+  if (!alive()) return;
   if (status === "GONE") {
     running.delete(id);
     setPending(id, null);
@@ -385,7 +426,7 @@ async function runJob(meta: EntryMeta): Promise<void> {
   if (status === "TIMEOUT") return fail("the server is still preparing this — try again later");
 
   const { data: manifest } = await api.GET("/downloads/{id}/artifact", { params: { path: { id } } }).catch(() => ({ data: undefined }));
-  if (!running.has(id)) return;
+  if (!alive()) return;
   if (!manifest) return fail("couldn't read the download from the server");
   let plan: ReturnType<typeof fileSpecs>;
   try {
@@ -399,18 +440,19 @@ async function runJob(meta: EntryMeta): Promise<void> {
   if (expected !== null) {
     const onDisk = (await listLocal().catch(() => [])).find((l) => l.downloadId === id)?.bytes ?? 0;
     const shortfall = quotaShortfall(Math.max(0, expected - onDisk), await storageEstimate());
-    if (!running.has(id)) return;
+    if (!alive()) return;
     if (shortfall) return fail(quotaMessage(shortfall));
   }
 
   // Cancelled while we awaited the manifest/quota check: don't recreate files.
-  if (!running.has(id)) return;
-  setActivity(id, { ...base, phase: "saving", total: expected ?? 0 });
+  if (!alive()) return;
+  setActivity(id, { ...base, phase: "saving", received: had, total: expected ?? 0 });
+  const rate = rateTracker();
   saveFiles(id, plan.specs, (e) => {
-    // Cancelled mid-save: a late progress/done event must not resurrect the entry.
-    if (!running.has(id)) return;
+    // Cancelled/paused mid-save: a late progress/done event must not resurrect the entry.
+    if (!alive()) return;
     if (e.type === "progress") {
-      patchActivity(id, { received: e.received, total: e.total });
+      patchActivity(id, { received: e.received, total: e.total, bytesPerSec: rate(e.received, performance.now()) });
       return;
     }
     running.delete(id);
@@ -437,7 +479,37 @@ async function runJob(meta: EntryMeta): Promise<void> {
 /** Re-run a pending job that stopped (network drop, timeout) — resumes from the bytes on disk. */
 export function retryDownload(downloadId: string): void {
   const meta = readPending()[downloadId];
-  if (meta) void runJob(meta);
+  if (!meta) return;
+  setPaused(downloadId, null);
+  void runJob(meta);
+}
+
+/** Stop a download without losing what's saved; resumeDownload picks up from those bytes. */
+export async function pauseDownload(downloadId: string): Promise<void> {
+  const meta = readPending()[downloadId];
+  if (!meta) return;
+  const a = activity[downloadId];
+  const rec = { received: a?.received ?? 0, total: a?.total ?? 0 };
+  running.delete(downloadId);
+  setPaused(downloadId, rec);
+  setActivity(downloadId, {
+    downloadId,
+    mediaItemId: meta.mediaItemId,
+    mediaFileId: meta.mediaFileId,
+    phase: "paused",
+    ...rec,
+  });
+  await stopFiles(downloadId);
+}
+
+export const resumeDownload = retryDownload;
+
+export function pauseAll(): Promise<void[]> {
+  return Promise.all(Object.values(activity).filter((a) => a.phase === "building" || a.phase === "saving").map((a) => pauseDownload(a.downloadId)));
+}
+
+export function resumeAll(): void {
+  for (const a of Object.values(activity)) if (a.phase === "paused") retryDownload(a.downloadId);
 }
 
 export function isPending(downloadId: string): boolean {
@@ -473,8 +545,15 @@ export async function adoptServerDownload(row: DownloadInfo, profileId: string |
 
 /** Boot: pick up every job a reload/closed tab interrupted. Quiet when offline — it errors per job and retries next boot. */
 export function resumePendingDownloads(): void {
-  if (!canDownload() || !localStorage.getItem("hokago_access_token")) return;
-  for (const meta of pendingDownloads()) void runJob(meta);
+  if (!canDownload()) return;
+  const paused = readPaused();
+  // Paused jobs stay paused across reloads — shown as such, not restarted.
+  for (const meta of pendingDownloads()) {
+    const p = paused[meta.downloadId];
+    if (p) setActivity(meta.downloadId, { downloadId: meta.downloadId, mediaItemId: meta.mediaItemId, mediaFileId: meta.mediaFileId, phase: "paused", ...p });
+  }
+  if (!localStorage.getItem("hokago_access_token")) return;
+  for (const meta of pendingDownloads()) if (!paused[meta.downloadId]) void runJob(meta);
 }
 
 // ── cancel / remove ─────────────────────────────────────────────────────────
@@ -486,6 +565,7 @@ async function deleteServerRow(id: string): Promise<void> {
 /** Stop an in-flight download: partial files deleted, server row dropped. */
 export async function cancelDownload(downloadId: string): Promise<void> {
   running.delete(downloadId);
+  setPaused(downloadId, null);
   setPending(downloadId, null);
   setActivity(downloadId, null);
   await removeFiles(downloadId);
@@ -497,6 +577,7 @@ export async function cancelDownload(downloadId: string): Promise<void> {
 /** Remove a download everywhere: OPFS files, the offline entry, and the server row (best-effort offline). */
 export async function removeDownload(downloadId: string): Promise<void> {
   running.delete(downloadId);
+  setPaused(downloadId, null);
   setPending(downloadId, null);
   setActivity(downloadId, null);
   removeOfflineEntry(downloadId);
@@ -521,6 +602,7 @@ export async function removeAllDownloads(serverIds: string[]): Promise<void> {
     setActivity(id, null);
   }
   writePending({});
+  localStorage.removeItem(PAUSED_KEY);
   clearOfflineEntries();
   await removeAllFiles();
   await Promise.all([...ids].map(deleteServerRow));
@@ -557,6 +639,7 @@ export async function reconcileDownloads(serverIds: Set<string> | null): Promise
     for (const id of Object.keys(pending)) {
       if (!serverIds.has(id) && !running.has(id)) {
         setPending(id, null);
+        setPaused(id, null);
         setActivity(id, null);
         delete pending[id];
       }

@@ -13,6 +13,8 @@ import {
   qualityOptions,
   quotaShortfall,
   variantFor,
+  fmtEta,
+  rateTracker,
 } from "./download-logic";
 
 test("parseContentRange", () => {
@@ -117,4 +119,21 @@ test("savedBeatsStream: play the download unless streaming would look better", (
   assert.equal(savedBeatsStream("720p", 2160, 720), true); // viewer caps streams at 720p
   assert.equal(savedBeatsStream("720p", 2160, 480), true);
   assert.equal(savedBeatsStream("1080p", null, null), false); // unknown source: assume stream can do better
+});
+
+test("rateTracker smooths the byte rate and ignores samples closer than the gap", () => {
+  const rate = rateTracker(500);
+  assert.equal(rate(0, 0), undefined);
+  assert.equal(rate(100, 100), undefined); // too soon
+  assert.equal(rate(1000, 1000), 1000); // 1000 B over 1 s
+  assert.equal(rate(4000, 2000), 1000 * 0.7 + 3000 * 0.3);
+  assert.equal(rate(0, 3000), 1600); // restart (bytes went backwards): rebase, keep rate
+});
+
+test("fmtEta", () => {
+  assert.equal(fmtEta(100, undefined), null);
+  assert.equal(fmtEta(0, 100), null);
+  assert.equal(fmtEta(30, 1), "under a minute left");
+  assert.equal(fmtEta(600, 1), "10 min left");
+  assert.equal(fmtEta(3600 + 1800, 1), "1 h 30 min left");
 });

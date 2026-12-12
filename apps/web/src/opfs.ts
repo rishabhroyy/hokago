@@ -98,6 +98,12 @@ export function removeFiles(downloadId: string): Promise<void> {
   return request((reqId) => ({ type: "remove", reqId, downloadId }));
 }
 
+/** Stop an in-flight write but keep what's on disk (pause). */
+export function stopFiles(downloadId: string): Promise<void> {
+  listeners.delete(downloadId);
+  return request((reqId) => ({ type: "stop", reqId, downloadId }));
+}
+
 export function removeAllFiles(): Promise<void> {
   listeners.clear();
   return request((reqId) => ({ type: "removeAll", reqId }));

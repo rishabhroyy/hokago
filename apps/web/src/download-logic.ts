@@ -98,6 +98,39 @@ export function fmtBytes(n: number | null | undefined): string {
   return `${(n / 1024 / 1024 / 1024).toFixed(1)} GB`;
 }
 
+export function fmtRate(bytesPerSec: number): string {
+  return `${fmtBytes(Math.round(bytesPerSec))}/s`;
+}
+
+/** "4 min left" style; null when there's no meaningful rate yet. */
+export function fmtEta(remainingBytes: number, bytesPerSec: number | undefined): string | null {
+  if (!bytesPerSec || bytesPerSec < 1 || remainingBytes <= 0) return null;
+  const s = remainingBytes / bytesPerSec;
+  if (s < 60) return "under a minute left";
+  if (s < 3600) return `${Math.round(s / 60)} min left`;
+  const h = Math.floor(s / 3600);
+  const m = Math.round((s % 3600) / 60);
+  return m > 0 ? `${h} h ${m} min left` : `${h} h left`;
+}
+
+/** Exponential moving average of a byte rate, sampled at most every `minGapMs`. */
+export function rateTracker(minGapMs = 500): (bytes: number, nowMs: number) => number | undefined {
+  let last: { t: number; b: number } | null = null;
+  let rate: number | undefined;
+  return (bytes, now) => {
+    if (!last || bytes < last.b) {
+      last = { t: now, b: bytes };
+      return rate;
+    }
+    const dt = now - last.t;
+    if (dt < minGapMs) return rate;
+    const inst = ((bytes - last.b) / dt) * 1000;
+    rate = rate === undefined ? inst : rate * 0.7 + inst * 0.3;
+    last = { t: now, b: bytes };
+    return rate;
+  };
+}
+
 export function quotaMessage(s: { needed: number; free: number }): string {
   return `Not enough space on this device — needs ${fmtBytes(s.needed)}, ${fmtBytes(s.free)} free.`;
 }

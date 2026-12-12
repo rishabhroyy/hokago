@@ -10,6 +10,10 @@ import {
   cancelDownload,
   isPending,
   onLibraryChange,
+  pauseAll,
+  pauseDownload,
+  resumeAll,
+  resumeDownload,
   pendingMeta,
   qualityOfRow,
   reconcileDownloads,
@@ -20,7 +24,7 @@ import {
   useDownloadActivity,
   type DownloadActivity,
 } from "../downloads";
-import { fmtBytes } from "../download-logic";
+import { fmtBytes, fmtEta, fmtRate } from "../download-logic";
 import { installAdviceApplies, openInstallPrompt } from "../install-prompt";
 import { offlineEntries, queuedWatch, reconcileOfflineManifest, type OfflineEntry } from "../offline";
 import { storageEstimate } from "../opfs";
@@ -178,10 +182,20 @@ function WatchedBar({ p }: { p?: { pct: number; watched: boolean } }) {
 
 function caption(r: Row, a: DownloadActivity | undefined): { text: string; tone: "muted" | "bad" } {
   const q = r.info.quality ? `${r.info.quality} · ` : "";
-  if (a?.phase === "building") return { text: `${q}Preparing on the server…`, tone: "muted" };
-  if (a?.phase === "saving") {
+  if (a?.phase === "building") {
+    if (a.queued) return { text: `${q}Waiting for the server…`, tone: "muted" };
+    return { text: `${q}Preparing on the server${a.prepPct != null ? ` · ${a.prepPct}%` : "…"}`, tone: "muted" };
+  }
+  if (a?.phase === "saving" || a?.phase === "paused") {
     const pct = a.total > 0 ? Math.min(100, Math.round((a.received / a.total) * 100)) : 0;
-    return { text: `Downloading ${pct}%${a.total > 0 ? ` · ${fmtBytes(a.received)} of ${fmtBytes(a.total)}` : ""}`, tone: "muted" };
+    const parts = [a.phase === "paused" ? `Paused at ${pct}%` : `Downloading ${pct}%`];
+    if (a.total > 0) parts.push(`${fmtBytes(a.received)} of ${fmtBytes(a.total)}`);
+    if (a.phase === "saving" && a.bytesPerSec) {
+      parts.push(fmtRate(a.bytesPerSec));
+      const eta = fmtEta(a.total - a.received, a.bytesPerSec);
+      if (eta) parts.push(eta);
+    }
+    return { text: parts.join(" · "), tone: "muted" };
   }
   if (a?.phase === "error") return { text: a.error ?? "Stopped", tone: "bad" };
   if (r.local) return { text: `${q}${fmtBytes(r.local.sizeBytes)}`, tone: "muted" };
@@ -190,6 +204,51 @@ function caption(r: Row, a: DownloadActivity | undefined): { text: string; tone:
   if (d.status === "FAILED") return { text: d.error ?? "The server couldn't prepare this", tone: "bad" };
   if (d.status === "READY") return { text: `${q}${fmtBytes(d.sizeBytes)} · ${STATUS_LABEL.READY}`, tone: "muted" };
   return { text: `${q}${STATUS_LABEL[d.status]}`, tone: "muted" };
+}
+
+/** Everything in flight at once: count, combined speed, bytes left, pause/resume all. */
+function Overall({ activity, online }: { activity: Record<string, DownloadActivity>; online: boolean }) {
+  const all = Object.values(activity);
+  const active = all.filter((a) => a.phase === "building" || a.phase === "saving");
+  const paused = all.filter((a) => a.phase === "paused");
+  if (active.length === 0 && paused.length === 0) return null;
+  const saving = active.filter((a) => a.phase === "saving");
+  const received = [...saving, ...paused].reduce((n, a) => n + a.received, 0);
+  const total = [...saving, ...paused].reduce((n, a) => n + a.total, 0);
+  const speed = saving.reduce((n, a) => n + (a.bytesPerSec ?? 0), 0);
+  const parts: string[] = [];
+  if (active.length > 0) parts.push(`${active.length} downloading`);
+  if (paused.length > 0) parts.push(`${paused.length} paused`);
+  if (total > 0) parts.push(`${fmtBytes(received)} of ${fmtBytes(total)}`);
+  if (speed > 0) {
+    parts.push(fmtRate(speed));
+    const left = saving.reduce((n, a) => n + Math.max(0, a.total - a.received), 0);
+    const eta = fmtEta(left, speed);
+    if (eta) parts.push(eta);
+  }
+  return (
+    <div className="mt-3 flex max-w-[560px] items-center gap-3">
+      <span className="min-w-0 flex-1">
+        {total > 0 && (
+          <span className="mb-1.5 block h-1.5 overflow-hidden rounded-full bg-line">
+            <span className="block h-full rounded-full bg-wii-deep transition-[width] duration-500 ease-smooth" style={{ width: `${Math.min(100, (received / total) * 100)}%` }} />
+          </span>
+        )}
+        <span className="block truncate text-small tabular-nums text-ink-3">{parts.join(" · ")}</span>
+      </span>
+      {active.length > 0 ? (
+        <button className="btn btn-ghost shrink-0" onClick={() => void pauseAll()}>
+          <Icon name="pause" className="h-4 w-4" />
+          Pause all
+        </button>
+      ) : (
+        <button className="btn btn-ghost shrink-0" disabled={!online} onClick={() => resumeAll()}>
+          <Icon name="play" className="h-4 w-4" />
+          Resume all
+        </button>
+      )}
+    </div>
+  );
 }
 
 const epLabel = (r: Row) =>
@@ -323,7 +382,16 @@ export function DownloadsView({ seriesId = null }: { seriesId?: string | null })
     const inFlight = a !== undefined && a.phase !== "error";
     return (
       <div className="flex shrink-0 items-center gap-1.5">
-        {inFlight ? null : a?.phase === "error" && isPending(r.id) ? (
+        {a?.phase === "paused" ? (
+          <button className="btn btn-ghost max-sm:!px-3.5" disabled={!online} onClick={() => (s.select(), resumeDownload(r.id))}>
+            <Icon name="play" className="h-4 w-4" />
+            <span className="max-sm:sr-only">Resume</span>
+          </button>
+        ) : inFlight ? (
+          <button className="btn btn-ghost max-sm:!px-3.5" aria-label="Pause download" onClick={() => (s.select(), void pauseDownload(r.id))}>
+            <Icon name="pause" className="h-4 w-4" />
+          </button>
+        ) : a?.phase === "error" && isPending(r.id) ? (
           <button className="btn btn-ghost max-sm:!px-3.5" onClick={() => retryDownload(r.id)}>
             <Icon name="refresh" className="h-4 w-4" />
             <span className="max-sm:sr-only">Resume</span>
@@ -360,13 +428,20 @@ export function DownloadsView({ seriesId = null }: { seriesId?: string | null })
   const status = (r: Row) => {
     const a = activity[r.id];
     const cap = caption(r, a);
-    const pct = a?.phase === "saving" && a.total > 0 ? Math.min(100, Math.round((a.received / a.total) * 100)) : null;
+    const pct =
+      (a?.phase === "saving" || a?.phase === "paused") && a.total > 0
+        ? Math.min(100, Math.round((a.received / a.total) * 100))
+        : a?.phase === "building" && a.prepPct != null
+          ? a.prepPct
+          : null;
+    // Saving fills solid; server prep and paused fill muted.
+    const fill = a?.phase === "saving" ? "bg-wii-deep" : "bg-ink-3";
     return (
       <>
         <span className={`mt-0.5 block truncate text-small tabular-nums ${cap.tone === "bad" ? "font-semibold text-accent" : "text-ink-3"}`}>{cap.text}</span>
         {pct !== null && (
           <span className="mt-2 block h-1.5 w-full overflow-hidden rounded-full bg-line">
-            <span className="block h-full rounded-full bg-wii-deep transition-[width] duration-500 ease-smooth" style={{ width: `${pct}%` }} />
+            <span className={`block h-full rounded-full ${fill} transition-[width] duration-500 ease-smooth`} style={{ width: `${pct}%` }} />
           </span>
         )}
       </>
@@ -479,6 +554,7 @@ export function DownloadsView({ seriesId = null }: { seriesId?: string | null })
         <div className="mt-2">
           <StorageLine refresh={tick} />
         </div>
+        <Overall activity={activity} online={online} />
         {installAdviceApplies() && (
           <button
             className="self-start text-small font-medium text-ink-3 underline decoration-line underline-offset-2 hover:text-wii-deep"
@@ -529,7 +605,7 @@ export function DownloadsView({ seriesId = null }: { seriesId?: string | null })
               );
             }
             const saved = rs.filter((r) => r.local);
-            const busy = rs.filter((r) => activity[r.id] && activity[r.id]!.phase !== "error").length;
+            const busy = rs.filter((r) => activity[r.id]?.phase === "building" || activity[r.id]?.phase === "saving").length;
             const size = saved.reduce((n, r) => n + (r.local?.sizeBytes ?? 0), 0);
             return (
               <li key={key}>

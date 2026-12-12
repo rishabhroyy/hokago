@@ -280,9 +280,11 @@ ctx.onmessage = (e) => {
       return;
     }
     case "save": {
-      if (jobs.has(msg.downloadId)) return; // already running — progress keeps flowing
+      const prev = jobs.get(msg.downloadId);
+      if (prev && !prev.controller.signal.aborted) return; // already running — progress keeps flowing
       const controller = new AbortController();
-      const done = runSave(msg.downloadId, msg.files, controller).finally(() => {
+      // A just-paused job may still hold the file handle: start after it lets go.
+      const done = (prev ? prev.done.catch(() => {}) : Promise.resolve()).then(() => runSave(msg.downloadId, msg.files, controller)).finally(() => {
         if (jobs.get(msg.downloadId)?.controller === controller) jobs.delete(msg.downloadId);
       });
       jobs.set(msg.downloadId, { controller, done });
@@ -294,6 +296,11 @@ ctx.onmessage = (e) => {
         await removeDir(msg.downloadId);
         post({ type: "ack", reqId: msg.reqId });
       })();
+      return;
+    }
+    case "stop": {
+      // Pause: let go of the job, keep its bytes — a later save resumes via Range.
+      void stopJob(msg.downloadId).then(() => post({ type: "ack", reqId: msg.reqId }));
       return;
     }
     case "removeAll": {

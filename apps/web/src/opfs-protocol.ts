@@ -16,6 +16,7 @@ export type StopKind = "quota" | "auth" | "gone" | "network" | "other";
 export type ToWorker =
   | { type: "save"; downloadId: string; files: FileSpec[] }
   | { type: "remove"; reqId: number; downloadId: string }
+  | { type: "stop"; reqId: number; downloadId: string }
   | { type: "removeAll"; reqId: number }
   | { type: "token"; reqId: number; token: string | null };
 

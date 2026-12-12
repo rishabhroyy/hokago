@@ -12,6 +12,8 @@ import {
   useDownloadState,
   useLibraryVersion,
   pendingDownloads,
+  pauseDownload,
+  resumeDownload,
   type DownloadQuality,
   type DownloadState,
 } from "../downloads";
@@ -50,7 +52,13 @@ export function DownloadGlyph({ state, className = "h-5 w-5" }: { state: Downloa
         transform="rotate(-90 12 12)"
         className="transition-[stroke-dashoffset] duration-500 ease-smooth"
       />
-      {!preparing && <rect x="9.5" y="9.5" width="5" height="5" rx="1" fill="currentColor" />}
+      {state.status === "saving" && <rect x="9.5" y="9.5" width="5" height="5" rx="1" fill="currentColor" />}
+      {state.status === "paused" && (
+        <>
+          <rect x="9" y="8.5" width="2.2" height="7" rx="0.6" fill="currentColor" />
+          <rect x="12.8" y="8.5" width="2.2" height="7" rx="0.6" fill="currentColor" />
+        </>
+      )}
     </svg>
   );
 }
@@ -63,6 +71,8 @@ function stateLabel(state: DownloadState): string {
       return "Preparing…";
     case "saving":
       return `Downloading ${state.pct}%`;
+    case "paused":
+      return `Paused at ${state.pct}%`;
     case "saved":
       return "Downloaded";
     case "error":
@@ -83,7 +93,11 @@ function manageItems(state: DownloadState, navigate: (p: string) => void, series
     ];
   }
   if (state.status === "none") return [];
-  return [toDownloads, { label: "Cancel download", icon: "x" as const, onClick: () => void cancelDownload(state.downloadId) }];
+  const cancel = { label: "Cancel download", icon: "x" as const, onClick: () => void cancelDownload(state.downloadId) };
+  if (state.status === "paused") {
+    return [{ label: "Resume download", icon: "play" as const, onClick: () => resumeDownload(state.downloadId) }, toDownloads, cancel];
+  }
+  return [toDownloads, { label: "Pause download", icon: "pause" as const, onClick: () => void pauseDownload(state.downloadId) }, cancel];
 }
 
 type Menu = { x: number; y: number; items: ContextMenuItem[] } | null;
@@ -122,7 +136,7 @@ export function TitleDownloadButton({ item, profileId }: { item: MediaItemDetail
     });
   };
 
-  const pct = state.status === "saving" ? state.pct : null;
+  const pct = state.status === "saving" || state.status === "paused" ? state.pct : null;
   return (
     <>
       <button className="btn btn-ghost" onClick={(e) => void onClick(e)} title={error ?? undefined}>

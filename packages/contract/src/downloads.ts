@@ -40,6 +40,8 @@ export const DownloadInfo = z.object({
   status: z.enum(["QUEUED", "PROCESSING", "READY", "FAILED"]),
   sizeBytes: z.number().nullable(),
   error: z.string().nullable(),
+  /** Server-side prep progress 0-100 while QUEUED/PROCESSING (single-download GET only; null when unknown). */
+  progress: z.number().nullable().optional(),
   createdAt: z.coerce.date(),
   updatedAt: z.coerce.date(),
 });

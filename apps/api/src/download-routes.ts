@@ -237,7 +237,12 @@ export async function registerDownloadRoutes(app: ZodFastifyInstance): Promise<v
       if (!download || download.accountId !== req.accountId) {
         return reply.code(404).send({ error: "download not found" });
       }
-      return toDownloadInfo(download);
+      let progress: number | null = null;
+      if (download.status === "PROCESSING") {
+        const job = await downloadQueue.getJob(downloadJobId(download.id)).catch(() => undefined);
+        if (typeof job?.progress === "number") progress = job.progress;
+      }
+      return { ...toDownloadInfo(download), progress };
     },
   );
 

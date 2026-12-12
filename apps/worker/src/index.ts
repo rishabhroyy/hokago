@@ -469,8 +469,15 @@ function resolveFontStorePath(hash: string, ext: string): string {
  * download's child is also tracked there — otherwise a SIGTERM mid-encode
  * would orphan the ffmpeg process.
  */
-async function runFfmpegToCompletion(args: string[]): Promise<void> {
-  const { child } = spawnFfmpeg(args);
+async function runFfmpegToCompletion(args: string[], onTimeMs?: (ms: number) => void): Promise<void> {
+  // -progress writes key=value lines to stdout; out_time_us is the encode position.
+  const { child } = spawnFfmpeg(onTimeMs ? ["-progress", "pipe:1", "-nostats", ...args] : args);
+  if (onTimeMs) {
+    child.stdout?.on("data", (chunk: Buffer) => {
+      const m = /out_time_us=(\d+)/.exec(chunk.toString());
+      if (m) onTimeMs(Number(m[1]) / 1000);
+    });
+  }
   trackPid(child.pid);
   try {
     await new Promise<void>((resolve, reject) => {
@@ -515,12 +522,33 @@ async function processDownload(job: Job<DownloadJobData>): Promise<void> {
     const subtitles: DownloadManifest["subtitles"] = [];
     const fonts: DownloadManifest["fonts"] = [];
 
+    // Prep progress (0-100) lives on the BullMQ job: ephemeral, read by GET
+    // /downloads/:id. Only whole-percent changes are written.
+    let lastPct = -1;
+    const report = (pct: number) => {
+      const p = Math.max(0, Math.min(99, Math.floor(pct)));
+      if (p === lastPct) return;
+      lastPct = p;
+      void job.updateProgress(p).catch(() => {});
+    };
+
     // Media: copy the original, or encode a self-contained MP4.
     let mediaFilename: string;
     if (download.variant === "original") {
       mediaFilename = path.basename(mediaFile.path);
-      await copyFile(mediaFile.path, path.join(tmpDir, mediaFilename));
+      const dest = path.join(tmpDir, mediaFilename);
+      const total = Number(mediaFile.sizeBytes);
+      const poll = setInterval(() => {
+        void stat(dest).then((st) => total > 0 && report((st.size / total) * 100)).catch(() => {});
+      }, 1000);
+      try {
+        await copyFile(mediaFile.path, dest);
+      } finally {
+        clearInterval(poll);
+      }
     } else {
+      const durationMs = mediaFile.durationMs ?? 0;
+      const onTime = durationMs > 0 ? (ms: number) => report((ms / durationMs) * 100) : undefined;
       const burnTrack = download.subtitleTrackIds
         .map((id) => mediaFile.subtitleTracks.find((t) => t.id === id))
         .find((t): t is NonNullable<typeof t> => !!t?.requiresBurnIn);
@@ -549,11 +577,11 @@ async function processDownload(job: Job<DownloadJobData>): Promise<void> {
         // transcoding, so a hw failure here falls back the same way (one
         // CPU re-encode inside the job, then the queue's own retries).
         const useHw = hwaccel.method !== "none";
-        await runFfmpegToCompletion(encode(useHw ? hwaccel : undefined));
+        await runFfmpegToCompletion(encode(useHw ? hwaccel : undefined), onTime);
       } catch (err) {
         if (hwaccel.method !== "none") {
           reportHwFailure(hwaccel.method, `download ${downloadId}: ${String(err).slice(0, 200)}`);
-          await runFfmpegToCompletion(encode(undefined));
+          await runFfmpegToCompletion(encode(undefined), onTime);
         } else {
           throw err;
         }

@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Tile, type TileItem } from "./Tile";
 import { Icon } from "./icons";
 import { useWiiSound } from "./useWiiSound";
@@ -21,55 +21,79 @@ export function Row({
 }) {
   const scrollerRef = useRef<HTMLDivElement>(null);
   const s = useWiiSound();
+  const [ends, setEnds] = useState({ start: true, end: false });
   useStaggerEntrance(scrollerRef, [items]);
 
+  // paddles hide at either end of the rail
+  useEffect(() => {
+    const el = scrollerRef.current;
+    if (!el) return;
+    const sync = () =>
+      setEnds({ start: el.scrollLeft < 8, end: el.scrollLeft + el.clientWidth >= el.scrollWidth - 8 });
+    // new items start at the beginning — snapping would otherwise chase the old first card to its new slot
+    el.scrollTo({ left: 0, behavior: "instant" });
+    sync();
+    el.addEventListener("scroll", sync, { passive: true });
+    window.addEventListener("resize", sync);
+    return () => {
+      el.removeEventListener("scroll", sync);
+      window.removeEventListener("resize", sync);
+    };
+  }, [items]);
+
   const scroll = (dir: 1 | -1) => {
-    scrollerRef.current?.scrollBy({ left: 560 * dir, behavior: "smooth" });
+    const el = scrollerRef.current;
+    if (!el) return;
+    el.scrollBy({ left: (el.clientWidth - 160) * dir });
     s.page(dir);
   };
 
   if (items.length === 0) return null;
 
   return (
-    <section className="mt-11">
-      <div className="mb-1 flex items-baseline justify-between px-12 max-[820px]:px-5">
-        <h3 className="relative pl-4 font-display text-section font-bold tracking-[0.01em] text-ink before:absolute before:left-0 before:top-1/2 before:h-[20px] before:w-[6px] before:-translate-y-1/2 before:rounded-full before:bg-gradient-to-b before:from-wii-2 before:to-wii-deep before:shadow-[0_0_8px_rgba(79,184,224,0.6)]">
-          {title}
-        </h3>
+    <section className="mt-14 max-[820px]:mt-10">
+      <div className="mb-4 flex items-baseline gap-3 px-[var(--gutter)]">
+        <h3 className="text-[26px] font-extrabold tracking-[-0.025em] text-ink max-[820px]:text-[20px]">{title}</h3>
         {onSeeAll && (
           <button
-            className="text-small font-bold text-ink-3 transition-colors hover:text-wii-deep"
+            className="ml-auto inline-flex items-center gap-0.5 text-[13.5px] font-semibold text-ink-3 transition-colors hover:text-white"
             onClick={onSeeAll}
           >
             See all
+            <Icon name="next" className="h-[14px] w-[14px]" />
           </button>
         )}
       </div>
-      <div className="group/row relative">
+      <div className="group/rail relative">
         <button
           aria-label="Scroll left"
-          className="absolute left-6 top-1/2 z-[5] flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full border border-white bg-card/95 text-ink dark:border-white/15 opacity-0 shadow-panel backdrop-blur-sm transition-[opacity,transform,color] duration-200 ease-snap group-hover/row:opacity-100 hover:text-wii-deep active:scale-[.88] pointer-coarse:hidden"
+          className="paddle left-2"
+          disabled={ends.start}
           onClick={() => scroll(-1)}
         >
           <Icon name="back" className="h-[18px] w-[18px]" />
         </button>
-        <div
-          ref={scrollerRef}
-          className="flex gap-[20px] overflow-x-auto px-12 pb-[22px] pt-6 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden max-[820px]:px-5"
-          style={{ scrollBehavior: "smooth" }}
-        >
+        <div ref={scrollerRef} className="rail-row">
           {items.map((item) => (
-            <div key={item.id} className={item.landscape ? "w-[240px] shrink-0" : "w-[172px] shrink-0"}>
+            <div
+              key={item.id}
+              className={
+                item.landscape
+                  ? "w-[340px] shrink-0 max-[820px]:w-[72vw] max-[820px]:max-w-[300px]"
+                  : "w-[200px] shrink-0 max-[820px]:w-[38vw] max-[820px]:max-w-[160px]"
+              }
+            >
               <Tile item={item} onOpen={onOpen} onPrefetch={onPrefetch} onContextMenu={onContextMenu} />
             </div>
           ))}
         </div>
         <button
           aria-label="Scroll right"
-          className="absolute right-6 top-1/2 z-[5] flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full border border-white bg-card/95 text-ink dark:border-white/15 opacity-0 shadow-panel backdrop-blur-sm transition-[opacity,transform,color] duration-200 ease-snap group-hover/row:opacity-100 hover:text-wii-deep active:scale-[.88] pointer-coarse:hidden"
+          className="paddle right-2"
+          disabled={ends.end}
           onClick={() => scroll(1)}
         >
-          <Icon name="back" className="h-[18px] w-[18px] rotate-180" />
+          <Icon name="next" className="h-[18px] w-[18px]" />
         </button>
       </div>
     </section>

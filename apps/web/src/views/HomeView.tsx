@@ -9,7 +9,7 @@ import { LogoMark } from "../ui/Logo";
 import type { TileItem } from "../ui/Tile";
 import { Row } from "../ui/Row";
 import { ContextMenu } from "../ui/ContextMenu";
-import { Hero } from "../ui/Hero";
+import { Hero, pickArt } from "../ui/Hero";
 import { continueWatchingToTile, cardToTile } from "../ui/tile-mapping";
 import { hideSplash, holdSplash, preloadImage } from "../splash";
 import { useDownloadedIds, useLibraryVersion } from "../downloads";
@@ -40,11 +40,16 @@ function shuffle<T>(arr: readonly T[]): T[] {
   return a;
 }
 
+// Last home seen this session: coming back renders it on the first frame (and
+// Back restores scroll into it) while a fresh copy loads underneath.
+let lastHome: { profileId: string | null; data: HomeResponse | null } | null = null;
+
 export function HomeView() {
   const { navigate } = useRouter();
   const profileId = useProfileId();
-  const [home, setHome] = useState<HomeResponse | null>(null);
-  const [loaded, setLoaded] = useState(false);
+  const warm = lastHome && lastHome.profileId === (profileId ?? null) ? lastHome.data : undefined;
+  const [home, setHome] = useState<HomeResponse | null>(warm ?? null);
+  const [loaded, setLoaded] = useState(warm !== undefined);
   const [tileMenu, setTileMenu] = useState<{ x: number; y: number; item: TileItem } | null>(null);
 
   const load = useCallback(() => {
@@ -52,11 +57,12 @@ export function HomeView() {
     fetchHome(profileId)
       .then((data) => {
         if (cancelled) return;
+        lastHome = { profileId: profileId ?? null, data };
         setHome(data);
         setLoaded(true);
         // first paint = hero art already decoded, not a blank billboard filling in
         const first = data?.slides[0];
-        return preloadImage(first?.backdropUrl ?? first?.posterUrl);
+        return first ? pickArt(first, profileId).then((p) => preloadImage(p.url)) : undefined;
       })
       .catch(() => {
         if (!cancelled) setLoaded(true);
@@ -70,7 +76,7 @@ export function HomeView() {
   }, [profileId]);
 
   useEffect(() => {
-    holdSplash();
+    if (!lastHome) holdSplash();
     return load();
   }, [load]);
 
@@ -208,12 +214,12 @@ export function HomeView() {
   // (right-click menu open/close) — otherwise the row's entrance-stagger
   // re-animates and the posters "bounce" every time.
   return (
-    <div className={`pb-6 ${slides.length > 0 ? "" : "pt-[86px]"}`}>
+    <div className={`pb-24 ${slides.length > 0 ? "" : "pt-[calc(4rem+var(--hokago-safe-top))]"}`}>
       {slides.length > 0 && (
         <Hero slides={slides} onPlay={openHeroPlay} onDetail={openHeroDetail} onPrefetch={prefetchHero} />
       )}
       {/* the first rail rides up into the hero's fade */}
-      <div className={`relative z-[2] ${slides.length > 0 ? "-mt-[18vh] max-[820px]:-mt-[10vh]" : ""}`}>
+      <div className={`relative z-[2] ${slides.length > 0 ? "-mt-10 max-[820px]:-mt-4" : "pt-6"}`}>
 
       {!online && savedTiles.length > 0 && (
         <Row title="Downloaded" items={savedTiles} onOpen={openDetail} onPrefetch={prefetch} />

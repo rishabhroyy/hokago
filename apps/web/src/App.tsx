@@ -3,7 +3,6 @@ import { RouterProvider, useRouter, type Route } from "./router";
 import { paths } from "./router";
 import { SoundProvider } from "./ui/useWiiSound";
 import { TopNav } from "./ui/TopNav";
-import { Backdrop } from "./ui/Backdrop";
 import { HomeView } from "./views/HomeView";
 import { LibraryView } from "./views/LibraryView";
 import { DetailView } from "./views/DetailView";
@@ -46,9 +45,9 @@ function ShellRoutes({ route }: { route: Route }) {
   if (!localStorage.getItem("hokago_access_token")) return <LoginView />;
   switch (route.view) {
     case "library":
-      return <LibraryView libraryId={route.libraryId} />;
+      return <LibraryView key={route.libraryId} libraryId={route.libraryId} />;
     case "detail":
-      return <DetailView itemId={route.itemId} />;
+      return <DetailView key={route.itemId} itemId={route.itemId} />;
     case "player":
       return <WatchPage mediaFileId={route.mediaFileId} />;
     case "prefs":
@@ -81,7 +80,6 @@ function Chrome() {
     !localStorage.getItem("hokago_access_token");
   return (
     <>
-      {route.view !== "admin" && route.view !== "player" && <Backdrop />}
       {route.view !== "admin" && !signedOut && <TopNav />}
       {!online && route.view !== "player" && route.view !== "admin" && <OfflineBanner />}
       {justReconnected && route.view !== "admin" && (

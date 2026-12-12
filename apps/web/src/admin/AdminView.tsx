@@ -75,39 +75,41 @@ export function AdminView() {
   if (!isAdmin) {
     return (
       <div className="flex min-h-screen items-center justify-center px-6">
-        <div className="panel flex max-w-[440px] flex-col items-center rounded-[32px] p-12 text-center">
-          <span className="mb-6 flex h-24 w-24 items-center justify-center rounded-[28px] bg-[linear-gradient(135deg,#45ADDD,#187AA5)] text-white shadow-btn-blue">
+        <div className="flex max-w-[440px] flex-col items-center rounded-[16px] border border-white/[.06] bg-[#141416] p-12 text-center">
+          <span className="mb-6 flex h-24 w-24 items-center justify-center rounded-[24px] bg-wii text-white">
             <LogoMark className="h-12 w-12" />
           </span>
           <h1 className="mb-2 font-display text-title font-bold">admins only</h1>
           <p className="mb-8 text-body leading-relaxed text-ink-2">this page needs an admin account — sign in as one to manage the server.</p>
-          <button className="btn btn-primary" onClick={() => navigate(paths.home())}>back to hokago</button>
+          <button className="btn-primary" onClick={() => navigate(paths.home())}>back to hokago</button>
         </div>
       </div>
     );
   }
 
   return (
-    <div className="mx-auto flex min-h-screen max-w-[1400px] gap-6 px-6 py-6 max-[860px]:px-3 max-[860px]:py-3">
-      <aside className="panel sticky top-6 flex h-[calc(100vh-48px)] w-[236px] shrink-0 flex-col rounded-[26px] p-3.5 max-[860px]:top-3 max-[860px]:h-[calc(100vh-24px)] max-[860px]:w-[64px]">
+    <div className="flex min-h-screen">
+      <aside className="sticky top-0 flex h-screen w-[248px] shrink-0 flex-col border-r border-white/[.06] bg-[#111113] px-3 pb-4 pt-5 max-[860px]:w-[64px]">
         <button
-          className="mb-5 flex items-center gap-2.5 rounded-xl px-2 py-1.5 text-left transition-transform duration-150 ease-snap hover:scale-[1.04] active:scale-[.94]"
+          className="mb-6 flex items-center gap-2.5 px-3 py-1 text-left max-[860px]:justify-center max-[860px]:px-0"
           onClick={() => navigate(paths.home())}
           title="back to hokago"
         >
-          <span className="flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-[10px] bg-[linear-gradient(160deg,#8FE0F5,#2E9BC4)] text-white shadow-[inset_0_1.5px_0_rgba(255,255,255,0.5),0_4px_10px_-4px_rgba(46,155,196,0.6)]">
+          <span className="flex h-[30px] w-[30px] shrink-0 items-center justify-center rounded-[9px] bg-wii text-white">
             <LogoMark className="h-[22px] w-[22px]" />
           </span>
-          <span className="font-display text-[17px] font-bold text-ink max-[860px]:hidden">hokago</span>
-          <span className="rounded-full bg-wii/15 px-2 py-[3px] font-mono text-kicker font-bold uppercase tracking-[0.1em] text-wii-deep max-[860px]:hidden">admin</span>
+          <span className="font-display text-[20px] font-bold text-ink max-[860px]:hidden">hokago</span>
+          <span className="text-[13px] font-semibold text-ink-3 max-[860px]:hidden">admin</span>
         </button>
 
-        <nav className="flex flex-col gap-1">
+        <nav className="flex flex-col gap-0.5">
           {(Object.keys(PAGES) as Page[]).map((p) => (
             <button
               key={p}
-              className={`flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-meta font-semibold transition ${
-                p === page ? "bg-wii/15 font-bold text-wii-deep" : "text-ink-2 hover:bg-paper-2/60 hover:text-ink dark:hover:bg-paper-2/25"
+              className={`relative flex items-center gap-3 rounded-[8px] px-3 py-2.5 text-[14.5px] font-semibold transition-colors ${
+                p === page
+                  ? "bg-white/[.06] text-white before:absolute before:inset-y-2 before:left-0 before:w-[3px] before:rounded-r-full before:bg-wii"
+                  : "text-ink-2 hover:bg-white/[.03] hover:text-white"
               } max-[860px]:justify-center max-[860px]:px-0`}
               onClick={() => setPage(p)}
               title={PAGES[p].title}
@@ -127,30 +129,30 @@ export function AdminView() {
           ))}
         </nav>
 
-        <div className="mt-auto border-t border-line pt-2.5">
+        <div className="mt-auto border-t border-white/[.06] pt-3">
           <button
-            className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-small font-semibold text-ink-3 transition hover:bg-paper-2/60 hover:text-ink max-[860px]:justify-center max-[860px]:px-0 dark:hover:bg-paper-2/25"
+            className="flex w-full items-center gap-2.5 rounded-[8px] px-3 py-2 text-[14px] font-semibold text-ink-3 transition-colors hover:bg-white/[.03] hover:text-white max-[860px]:justify-center max-[860px]:px-0"
             onClick={() => navigate(paths.home())}
           >
             <Icon name="back" className="h-[14px] w-[14px] shrink-0" />
             <span className="max-[860px]:hidden">back to hokago</span>
           </button>
           {serverVersion && (
-            <p className="mt-1.5 px-3 font-mono text-kicker font-bold uppercase tracking-[0.1em] text-ink-3 max-[860px]:text-center">
+            <p className="mt-1.5 px-3 text-[12px] font-medium tabular-nums text-ink-3 max-[860px]:text-center">
               {serverVersion}
             </p>
           )}
         </div>
       </aside>
 
-      <main className="min-w-0 flex-1 pb-16">
+      <main className="mx-auto min-w-0 max-w-[1400px] flex-1 px-8 pb-16 pt-8 max-[860px]:px-4">
         <header className="mb-6 flex flex-wrap items-end justify-between gap-3">
           <div>
-            <h1 className="font-display text-title font-bold text-ink">{meta.title}</h1>
-            <p className="text-meta font-semibold text-ink-2">{meta.sub}</p>
+            <h1 className="text-[30px] font-extrabold tracking-[-0.025em] text-ink">{meta.title}</h1>
+            <p className="mt-0.5 text-[14px] font-medium text-ink-3">{meta.sub}</p>
           </div>
           {page === "jobs" && (
-            <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/15 px-3 py-1 font-mono text-kicker font-bold uppercase tracking-[0.1em] text-emerald-600 dark:text-emerald-400">
+            <span className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-emerald-400">
               <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" /> live · 5s
             </span>
           )}

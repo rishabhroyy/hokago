@@ -23,7 +23,9 @@ interface WiiSound {
 const SoundCtx = createContext<{ sound: WiiSound; enabled: boolean; toggle: () => void } | null>(null);
 
 export function SoundProvider({ children }: { children: ReactNode }) {
-  const [enabled, setEnabled] = useState(true);
+  // remembered per device; default on (the Wii character), one toggle in the account menu
+  const [enabled, setEnabled] = useState(() => localStorage.getItem("hokago_sounds") !== "off");
+  useEffect(() => localStorage.setItem("hokago_sounds", enabled ? "on" : "off"), [enabled]);
   const enabledRef = useRef(enabled);
   enabledRef.current = enabled;
 

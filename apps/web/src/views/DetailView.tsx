@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { EpisodeCard } from "@hokago/contract/browse";
-import { fetchMediaItemDetail, invalidateMediaItemDetail, prefetchMediaItemDetail, type MediaItemDetail } from "../browse-api";
+import { fetchMediaItemDetail, invalidateMediaItemDetail, peekMediaItemDetail, prefetchMediaItemDetail, type MediaItemDetail } from "../browse-api";
 import { api } from "../api-client";
 import { useProfileId, useIsAdmin } from "../profile";
 import { adminApi } from "../admin-api";
@@ -93,9 +93,9 @@ function SeasonGrid({
             }}
             onClick={(e) => onOpen(ep, e.currentTarget)}
           >
-            <div className="relative rounded-[18px] bg-card p-[5px] shadow-panel transition-shadow duration-200 group-hover:shadow-wii-ring">
+            <div className="relative">
               <div
-                className={`relative aspect-video overflow-hidden rounded-[13px] ${ep.posterUrl ? "bg-paper-2" : HUE_CLASS[hueFor(ep.id)]} ${ep.watched ? "grayscale-[0.4] opacity-55 transition-[opacity,filter] duration-200 group-hover:grayscale-0 group-hover:opacity-95" : ""}`}
+                className={`tile-art relative aspect-video overflow-hidden rounded-[10px] ${ep.posterUrl ? "bg-paper-2" : HUE_CLASS[hueFor(ep.id)]} ${ep.watched ? "grayscale-[0.4] opacity-55 transition-[opacity,filter] duration-200 group-hover:grayscale-0 group-hover:opacity-95" : ""}`}
               >
                 {ep.posterUrl ? (
                   <img src={ep.posterUrl} alt={ep.title} loading="lazy" className="h-full w-full object-cover" />
@@ -104,9 +104,7 @@ function SeasonGrid({
                     <Icon name={iconFor(ep.id)} className="h-[28%] w-[28%] text-white opacity-85" />
                   </span>
                 )}
-                <span className="pointer-events-none absolute inset-x-0 top-0 z-[1] h-[42%] bg-gradient-to-b from-white/20 to-transparent" />
-                <span className="pointer-events-none absolute inset-0 z-[1] rounded-[13px] ring-1 ring-inset ring-white/20" />
-                <span className="absolute left-[9px] top-2 z-[2] rounded-full bg-white/95 px-2 py-[3px] font-mono text-kicker dark:bg-paper font-bold text-ink shadow-[0_2px_6px_-2px_rgba(60,40,30,0.4)]">
+                <span className="absolute left-2 top-2 z-[2] rounded-[4px] bg-black/70 px-2 py-[3px] text-[11px] font-bold text-white">
                   {ep.kind === "MOVIE" ? "MOVIE" : `EP ${ep.episodeNumber ?? "?"}`}
                 </span>
                 {ep.watched && (
@@ -118,7 +116,7 @@ function SeasonGrid({
                   </span>
                 )}
                 {ep.runtimeMs != null && (
-                  <span className="absolute bottom-2 right-[9px] z-[2] rounded-full bg-black/55 px-2 py-[3px] font-mono text-kicker font-bold text-white backdrop-blur-sm">
+                  <span className="absolute bottom-2 right-2 z-[2] rounded-[4px] bg-black/70 px-1.5 py-[2px] text-[11px] font-bold tabular-nums text-white">
                     {Math.round(ep.runtimeMs / 60_000)}m
                   </span>
                 )}
@@ -131,7 +129,7 @@ function SeasonGrid({
                   </span>
                 )}
                 <span className="absolute inset-0 z-[2] flex items-center justify-center gap-2.5 opacity-0 transition-opacity duration-200 group-hover:opacity-100">
-                  <span className="pointer-events-none flex h-12 w-12 items-center justify-center rounded-full wii-btn text-white shadow-btn-blue">
+                  <span className="pointer-events-none flex h-12 w-12 items-center justify-center rounded-full bg-black/60 text-white ring-2 ring-white/80">
                     <Icon name="play" className="ml-0.5 h-5 w-5" />
                   </span>
                   {onParty && online && ep.mediaFileId && (
@@ -168,7 +166,7 @@ function SeasonGrid({
 
 function BackButton({ onClick }: { onClick: () => void }) {
   return (
-    <button className="btn btn-ghost absolute left-12 top-[84px] z-[4] !px-[18px] !py-2.5 text-meta max-[820px]:left-4" onClick={onClick}>
+    <button className="btn-ghost absolute left-[var(--gutter)] top-[calc(5rem+var(--hokago-safe-top))] z-[4] !h-10 !px-4 text-[14px]" onClick={onClick}>
       <Icon name="back" className="h-[15px] w-[15px]" />
       Back
     </button>
@@ -177,7 +175,7 @@ function BackButton({ onClick }: { onClick: () => void }) {
 
 function Banner({ itemId, backdropUrl, posterUrl, onBack }: { itemId: string; backdropUrl?: string | null; posterUrl?: string | null; onBack: () => void }) {
   return (
-    <header className="relative h-[420px] overflow-hidden max-[820px]:h-[320px]">
+    <header className="relative h-[min(46vw,620px)] overflow-hidden max-[820px]:h-[300px]">
       <div className={`art-fade absolute inset-0 ${HUE_CLASS[hueFor(itemId)]}`}>
       {backdropUrl ? (
         <img src={backdropUrl} alt="" className="absolute inset-0 h-full w-full object-cover" />
@@ -192,25 +190,22 @@ function Banner({ itemId, backdropUrl, posterUrl, onBack }: { itemId: string; ba
           <Icon name={iconFor(itemId)} className="h-full w-full drop-shadow-[0_6px_14px_rgba(90,50,30,0.3)]" />
         </div>
       )}
-      <div
-        className="pointer-events-none absolute inset-0 z-[1] opacity-50"
-        style={{ backgroundImage: "radial-gradient(rgba(255,255,255,0.14) 1px, transparent 1.5px)", backgroundSize: "18px 18px" }}
-      />
       </div>
+      <div className="pointer-events-none absolute inset-0 z-[1] bg-[linear-gradient(0deg,#0B0B0C_0%,rgba(11,11,12,.55)_45%,rgba(11,11,12,.1)_100%)]" />
       <BackButton onClick={onBack} />
     </header>
   );
 }
 
 function DetailSkeleton({ itemId }: { itemId: string }) {
-  const { navigate } = useRouter();
+  const { back } = useRouter();
   return (
     <div className="detail min-h-screen">
-      <Banner itemId={itemId} onBack={() => navigate(paths.home())} />
-      <div className="relative z-[3] mx-12 -mt-24 pb-16 max-[820px]:mx-4">
-        <div className="panel rounded-[30px] p-9">
+      <Banner itemId={itemId} onBack={back} />
+      <div className="relative z-[3] -mt-[min(26vw,340px)] px-[var(--gutter)] pb-16 max-[820px]:-mt-36">
+        <div>
           <div className="flex items-start gap-9 max-[820px]:flex-col">
-            <div className="skeleton -mt-[120px] aspect-[2/3] w-48 shrink-0 rounded-[26px] border-[5px] border-white max-[820px]:mt-0 max-[820px]:w-[140px]" />
+            <div className="skeleton aspect-[2/3] w-52 shrink-0 rounded-[6px] max-[820px]:w-[140px]" />
             <div className="flex w-full max-w-xl flex-col gap-3 pt-1">
               <div className="skeleton h-10 w-72 rounded-full" />
               <div className="skeleton h-5 w-44 rounded-full" />
@@ -226,13 +221,14 @@ function DetailSkeleton({ itemId }: { itemId: string }) {
 }
 
 export function DetailView({ itemId }: { itemId: string }) {
-  const { navigate } = useRouter();
+  const { navigate, back } = useRouter();
   const profileId = useProfileId();
   const isAdmin = useIsAdmin();
   const s = useWiiSound();
   const reduced = useReducedMotion();
-  const [item, setItem] = useState<MediaItemDetail | null>(null);
-  const [selectedAudio, setSelectedAudio] = useState<number | null>(null);
+  // A warm (prefetched) title renders on its very first frame.
+  const [item, setItem] = useState<MediaItemDetail | null>(() => peekMediaItemDetail(itemId, profileId) ?? null);
+  const [selectedAudio, setSelectedAudio] = useState<number | null>(() => item?.audioTracks[0]?.streamIndex ?? null);
   const [menu, setMenu] = useState<{ x: number; y: number; ep: EpisodeCard } | null>(null);
   const [titleMenu, setTitleMenu] = useState<{ x: number; y: number } | null>(null);
   const [fixOpen, setFixOpen] = useState(false);
@@ -241,11 +237,10 @@ export function DetailView({ itemId }: { itemId: string }) {
 
   useEffect(() => {
     if (!profileId) return;
-    setItem(null);
     fetchMediaItemDetail(itemId, profileId)
       .then((detail) => {
         setItem(detail);
-        setSelectedAudio(detail?.audioTracks[0]?.streamIndex ?? null);
+        setSelectedAudio((cur) => cur ?? detail?.audioTracks[0]?.streamIndex ?? null);
       })
       .catch(() => {});
   }, [itemId, profileId]);
@@ -378,17 +373,17 @@ export function DetailView({ itemId }: { itemId: string }) {
   const hasEpisodes = item.episodes.length > 0;
 
   return (
-    <div className={`detail min-h-screen ${reduced ? "" : "animate-[riseIn_.5s_cubic-bezier(.4,0,.2,1)]"}`}>
-      <Banner itemId={item.id} backdropUrl={item.backdropUrl} posterUrl={item.posterUrl} onBack={() => navigate(paths.home())} />
+    <div className="detail min-h-screen">
+      <Banner itemId={item.id} backdropUrl={item.backdropUrl} posterUrl={item.posterUrl} onBack={back} />
 
-      {/* the sheet: one glossy page holding everything about this title */}
-      <div className="relative z-[3] mx-12 -mt-24 pb-16 max-[820px]:mx-4">
-        <div className="panel rounded-[30px] p-9">
+      
+      <div className="relative z-[3] -mt-[min(26vw,340px)] px-[var(--gutter)] pb-16 max-[820px]:-mt-36">
+        <div>
           <div className="flex items-start gap-9 max-[820px]:flex-col max-[820px]:gap-5">
-            {/* channel-framed poster sticking up into the banner, slight wii-tilt */}
-            <div className="-mt-[120px] w-48 shrink-0 -rotate-2 rounded-[26px] bg-card p-[5px] shadow-panel transition-transform duration-300 ease-snap hover:rotate-0 max-[820px]:mt-0 max-[820px]:w-[140px]">
+            
+            <div className="w-52 shrink-0 overflow-hidden rounded-[12px] shadow-[0_24px_48px_-20px_rgba(0,0,0,.95)] max-[820px]:w-[140px]">
               <div
-                className={`relative flex aspect-[2/3] items-center justify-center overflow-hidden rounded-[21px] ${item.posterUrl ? "bg-paper-2" : HUE_CLASS[hueFor(item.id)]}`}
+                className={`relative flex aspect-[2/3] items-center justify-center overflow-hidden ${item.posterUrl ? "bg-paper-2" : HUE_CLASS[hueFor(item.id)]}`}
               >
                 {item.posterUrl ? (
                   <img src={item.posterUrl} alt={item.title} className="h-full w-full object-cover" />
@@ -398,7 +393,6 @@ export function DetailView({ itemId }: { itemId: string }) {
                     <Icon name={iconFor(item.id)} className="h-[40%] w-[40%] text-white opacity-90" />
                   </>
                 )}
-                <span className="pointer-events-none absolute inset-0 z-[1] rounded-[21px] ring-1 ring-inset ring-white/20" />
               </div>
             </div>
 

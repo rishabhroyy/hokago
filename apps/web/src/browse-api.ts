@@ -103,6 +103,15 @@ export async function fetchHome(profileId?: string | null): Promise<HomeResponse
 // Keyed by profileId too — watch data (watched marks, resume positions) is
 // profile-scoped, so a warm no-profile entry must not shadow the real one.
 const detailCache = new Map<string, Promise<MediaItemDetail | null>>();
+// Settled values of the same cache, readable synchronously: a warm title page
+// renders on its first frame (no skeleton flash, and the poster morph has a target).
+const detailSettled = new Map<string, MediaItemDetail | null>();
+
+/** The detail if it's already in memory, else undefined. */
+export function peekMediaItemDetail(id: string, profileId?: string | null): MediaItemDetail | null | undefined {
+  return detailSettled.get(`${id}:${profileId ?? ""}`);
+}
+
 
 export function prefetchMediaItemDetail(id: string, profileId?: string | null): void {
   void fetchMediaItemDetail(id, profileId);
@@ -110,9 +119,11 @@ export function prefetchMediaItemDetail(id: string, profileId?: string | null): 
 
 /** Drop cached detail (mark-watched mutations change episode state) — next fetch hits the API again. */
 export function invalidateMediaItemDetail(id: string): void {
-  detailCache.delete(`${id}:`);
   for (const key of [...detailCache.keys()]) {
-    if (key.startsWith(`${id}:`)) detailCache.delete(key);
+    if (key.startsWith(`${id}:`)) {
+      detailCache.delete(key);
+      detailSettled.delete(key);
+    }
   }
 }
 
@@ -124,6 +135,7 @@ export function invalidateMediaItemDetail(id: string): void {
  */
 export function clearDetailCache(): void {
   detailCache.clear();
+  detailSettled.clear();
 }
 
 const getDetail = (id: string, profileId?: string | null) =>
@@ -208,6 +220,12 @@ function fetchMediaItemDetailUncached(id: string, profileId?: string | null): Pr
 
 export async function fetchMediaItemDetail(id: string, profileId?: string | null): Promise<MediaItemDetail | null> {
   const key = `${id}:${profileId ?? ""}`;
-  if (!detailCache.has(key)) detailCache.set(key, fetchMediaItemDetailUncached(id, profileId));
+  if (!detailCache.has(key)) {
+    const p = fetchMediaItemDetailUncached(id, profileId);
+    detailCache.set(key, p);
+    p.then((v) => {
+      if (detailCache.get(key) === p) detailSettled.set(key, v);
+    }).catch(() => {});
+  }
   return detailCache.get(key)!;
 }

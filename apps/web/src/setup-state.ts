@@ -9,7 +9,8 @@ let cached: SetupState = { setupRequired: false };
 /** One-shot boot probe; main.tsx awaits it before rendering (mirrors fetchFonts). */
 export async function fetchSetupState(): Promise<SetupState> {
   try {
-    const res = await fetch("/setup/state", { headers: { Accept: "application/json" } });
+    // Boot awaits this before the first render: a hung request = a black screen.
+    const res = await fetch("/setup/state", { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(3000) });
     if (!res.ok) return cached;
     const data = (await res.json()) as SetupState;
     cached = {

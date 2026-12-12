@@ -37,7 +37,12 @@ const ARTWORK = "hokago-artwork";
 const SEEN = "hokago-artwork-seen";
 // ponytail: plain FIFO trim by insertion order; an LRU if offline posters go missing in big libraries
 const SEEN_MAX = 600;
-const NAV_TIMEOUT_MS = 5000;
+// Short on purpose: past it a live-but-slow server just gets the cached shell (same app).
+const NAV_TIMEOUT_MS = 3000;
+// A server powered off behind a VPN (tailscale) doesn't refuse connections —
+// fetch just hangs. Anything with a cached fallback gives up after this.
+const FALLBACK_TIMEOUT_MS = 4000;
+const withTimeout = (request, ms) => fetch(request, { signal: AbortSignal.timeout(ms) });
 const PRECACHED = new Set(PRECACHE);
 
 function isolated(res) {
@@ -111,7 +116,9 @@ async function navigate(request) {
 
 async function cacheFirst(request, cacheName) {
   const cache = await caches.open(cacheName);
-  const hit = await cache.match(request);
+  // ignoreVary: module scripts are requested with an Origin header the
+  // precache request didn't carry; a Vary: Origin response would never match.
+  const hit = await cache.match(request, { ignoreVary: true });
   if (hit) return isolated(hit);
   const res = await fetch(request);
   if (res.ok && cacheName === FONTS) await cache.put(request, res.clone());
@@ -121,7 +128,7 @@ async function cacheFirst(request, cacheName) {
 async function fontList(request) {
   const cache = await caches.open(FONTS);
   try {
-    const res = await fetch(request);
+    const res = await withTimeout(request, FALLBACK_TIMEOUT_MS);
     if (res.ok) await cache.put("/fonts", res.clone());
     return res;
   } catch {
@@ -139,12 +146,19 @@ async function keepSeen(request, res) {
 
 async function artwork(event) {
   const request = event.request;
-  try {
-    const res = await fetch(request);
+  const cached = () => caches.match(request, { cacheName: ARTWORK }).then((hit) => hit ?? caches.match(request, { cacheName: SEEN }));
+  const network = fetch(request).then((res) => {
     if (res.status === 200) event.waitUntil(keepSeen(request, res.clone()).catch(() => {}));
     return res;
+  });
+  network.catch(() => {}); // the race below may settle without it
+  // A hung server (see FALLBACK_TIMEOUT_MS) shouldn't leave posters blank:
+  // after the deadline a cached copy wins; with none, keep waiting.
+  const slow = new Promise((resolve) => setTimeout(resolve, FALLBACK_TIMEOUT_MS)).then(cached).then((hit) => (hit ? isolated(hit) : network));
+  try {
+    return await Promise.race([network, slow]);
   } catch (err) {
-    const hit = (await caches.match(request, { cacheName: ARTWORK })) ?? (await caches.match(request, { cacheName: SEEN }));
+    const hit = await cached();
     if (hit) return isolated(hit);
     throw err;
   }

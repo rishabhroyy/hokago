@@ -9,13 +9,21 @@ import { applyFonts, fetchFonts, FONTS_STYLE_TAG_ID } from "./fonts-runtime";
 import { fetchSetupState } from "./setup-state";
 import { ensureDeviceRegistered } from "./device";
 import { resumePendingDownloads } from "./downloads";
+import { markServerUnreachable } from "./useConnectivity";
 
 const fontStyle = document.createElement("style");
 fontStyle.id = FONTS_STYLE_TAG_ID;
 document.head.appendChild(fontStyle);
 
-applyFonts(await fetchFonts());
-await fetchSetupState();
+// All three give up after 3 s: a server powered off behind a VPN hangs rather
+// than refusing, and nothing renders until these settle.
+const [fonts, , reachable] = await Promise.all([
+  fetchFonts(),
+  fetchSetupState(),
+  fetch("/health", { cache: "no-store", signal: AbortSignal.timeout(3000) }).then((r) => r.ok, () => false),
+]);
+if (!reachable) markServerUnreachable();
+applyFonts(fonts);
 // Links a Device row for sessions that predate browsers sending a clientKey;
 // downloads need one. Then pick up any download a reload interrupted.
 void ensureDeviceRegistered().finally(resumePendingDownloads);

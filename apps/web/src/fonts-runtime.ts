@@ -27,7 +27,8 @@ export function applyFonts(fonts: FontDescriptor[]): void {
 
 export async function fetchFonts(): Promise<FontDescriptor[]> {
   try {
-    const res = await fetch("/fonts");
+    // Boot awaits this before the first render: a hung request = a black screen.
+    const res = await fetch("/fonts", { signal: AbortSignal.timeout(3000) });
     if (!res.ok) return [];
     return await res.json();
   } catch {

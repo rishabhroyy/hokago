@@ -78,6 +78,17 @@ function tokenExpiresInMs(token: string): number | null {
  * refresh-on-refresh recursion). Returns the new access token, or null if the
  * refresh token is gone/expired/revoked.
  */
+// A server that's powered off behind a VPN (tailscale) doesn't refuse
+// connections — packets vanish and fetch hangs for minutes. Every JSON call
+// gets a deadline, and once the health probe has marked the server
+// unreachable (useConnectivity → setServerReachable) calls fail immediately so
+// views fall back to their offline copies instead of spinning.
+const API_TIMEOUT_MS = 10_000;
+let serverReachable = true;
+export function setServerReachable(v: boolean): void {
+  serverReachable = v;
+}
+
 async function refreshAccessToken(): Promise<string | null> {
   const refreshToken = getRefreshToken();
   if (!refreshToken) return null;
@@ -86,6 +97,7 @@ async function refreshAccessToken(): Promise<string | null> {
       try {
         const res = await fetch("/auth/refresh", {
           method: "POST",
+          signal: AbortSignal.timeout(API_TIMEOUT_MS),
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ refreshToken }),
         });
@@ -142,6 +154,8 @@ export function clearAuth(): void {
 }
 
 async function authFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
+  if (!serverReachable) throw new TypeError("server unreachable");
+  init = { ...init, signal: init?.signal ?? AbortSignal.timeout(API_TIMEOUT_MS) };
   const token = await ensureAccessToken();
   // Start from the request's OWN headers. openapi-fetch passes a Request
   // object plus a bare init; per the fetch spec, init.headers would REPLACE

@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { clearDetailCache } from "./browse-api";
 import { flushWatchSync } from "./offline";
+import { setServerReachable } from "./api-client";
+
+// A powered-off server behind a VPN hangs instead of refusing: probes give up after this.
+const PROBE_TIMEOUT_MS = 4000;
 
 // App-wide mirror of the state below, for views that only need to read it.
 let onlineNow = navigator.onLine !== false;
@@ -8,7 +12,13 @@ const onlineListeners = new Set<() => void>();
 function publish(next: boolean): void {
   if (next === onlineNow) return;
   onlineNow = next;
+  setServerReachable(next);
   for (const l of onlineListeners) l();
+}
+
+/** Boot found the server unreachable: start offline (no request waits out a timeout first). */
+export function markServerUnreachable(): void {
+  publish(false);
 }
 
 /** Whether the server is reachable right now (owned by useConnectivity in the app chrome). */
@@ -35,7 +45,7 @@ export function isOnline(): boolean {
  * probe succeeds again, the queue is flushed to /watch-state/sync.
  */
 export function useConnectivity(profileId: string | null) {
-  const [online, setOnline] = useState(() => navigator.onLine !== false);
+  const [online, setOnline] = useState(() => onlineNow);
   const [justReconnected, setJustReconnected] = useState(false);
   const onlineRef = useRef(online);
   const profileRef = useRef(profileId);
@@ -80,7 +90,7 @@ export function useConnectivity(profileId: string | null) {
   // fine with the server down while navigator.onLine still says true.
   useEffect(() => {
     if (!onlineRef.current) return;
-    fetch("/health", { cache: "no-store" })
+    fetch("/health", { cache: "no-store", signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) })
       .then((res) => (res.ok ? markOnline() : markOffline()))
       .catch(() => markOffline());
   }, [markOnline, markOffline]);
@@ -92,7 +102,7 @@ export function useConnectivity(profileId: string | null) {
     let cancelled = false;
     const probe = async () => {
       try {
-        const res = await fetch("/health", { method: "GET", cache: "no-store" });
+        const res = await fetch("/health", { method: "GET", cache: "no-store", signal: AbortSignal.timeout(PROBE_TIMEOUT_MS) });
         if (!cancelled && res.ok) markOnline();
       } catch {
         // still offline

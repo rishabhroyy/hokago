@@ -3,6 +3,7 @@
 // back to the file's own default when the remembered track doesn't exist there.
 
 import type { AudioTrackInfo, SubtitleTrackInfo } from "@hokago/contract/media-files";
+import { trackLanguage } from "./language-names";
 
 const STORAGE_KEY = "hokago:trackPrefs";
 
@@ -99,14 +100,22 @@ export function matchAudioPref(
   pref: AudioPref | null | undefined,
 ): AudioTrackInfo | undefined {
   if (!pref || tracks.length === 0) return undefined;
-  if (pref.streamIndex != null) {
-    const byIndex = tracks.find((t) => t.streamIndex === pref.streamIndex);
-    if (byIndex) return byIndex;
+  // Language first, normalized ("jpn" = "ja" = "Japanese"): a stream index or
+  // title from another file means nothing here. Within that language, the
+  // same title/index picks between e.g. the main track and a commentary.
+  const want = trackLanguage(pref.lang, pref.title);
+  if (want) {
+    const same = tracks.filter((t) => trackLanguage(t.lang, t.title) === want);
+    if (same.length === 0) return undefined; // not in this file: its own default applies
+    return (
+      same.find((t) => pref.title && norm(t.title) === norm(pref.title)) ??
+      same.find((t) => t.streamIndex === pref.streamIndex) ??
+      same.find((t) => t.isDefault) ??
+      same[0]
+    );
   }
-  const byTitle = pref.title ? tracks.find((t) => norm(t.title) === norm(pref.title)) : undefined;
-  if (byTitle) return byTitle;
-  const byLang = pref.lang ? tracks.find((t) => norm(t.lang) === norm(pref.lang)) : undefined;
-  return byLang;
+  // No language on the preference: exact title, then the index (same file).
+  return tracks.find((t) => pref.title && norm(t.title) === norm(pref.title)) ?? tracks.find((t) => pref.streamIndex != null && t.streamIndex === pref.streamIndex);
 }
 
 /** Best matching subtitle track for the remembered preference. */
@@ -115,10 +124,14 @@ export function matchSubtitlePref(
   pref: SubtitlePref | null | undefined,
 ): SubtitleTrackInfo | undefined {
   if (!pref || tracks.length === 0) return undefined;
+  // Track ids are per file, so an id hit means this is the same file.
   const byId = tracks.find((t) => t.id === pref.id);
   if (byId) return byId;
-  const byTitle = pref.title ? tracks.find((t) => norm(t.title) === norm(pref.title)) : undefined;
-  if (byTitle) return byTitle;
-  const byLang = pref.lang ? tracks.find((t) => norm(t.lang) === norm(pref.lang)) : undefined;
-  return byLang;
+  const want = trackLanguage(pref.lang, pref.title);
+  if (want) {
+    const same = tracks.filter((t) => trackLanguage(t.lang, t.title) === want);
+    // Same title ("Full", "Signs & Songs") if there is one, else full subs over forced.
+    return same.find((t) => pref.title && norm(t.title) === norm(pref.title)) ?? same.find((t) => !t.forced) ?? same[0];
+  }
+  return tracks.find((t) => pref.title && norm(t.title) === norm(pref.title));
 }

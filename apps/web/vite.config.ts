@@ -66,7 +66,9 @@ function offlineShell(): Plugin {
     generateBundle(_options, bundle) {
       const built = Object.keys(bundle).filter((f) => !f.endsWith(".map"));
       const pub = publicFiles();
-      const urls = [...new Set([...built, ...pub].map((f) => `/${f.split(path.sep).join("/")}`))].sort();
+      // index.html isn't in the bundle yet: vite's html plugin emits it after
+      // this hook, so the shell must be listed explicitly or offline loads fail.
+      const urls = [...new Set(["/index.html", ...[...built, ...pub].map((f) => `/${f.split(path.sep).join("/")}`)])].sort();
       const hash = createHash("sha256");
       for (const f of built) {
         const out = bundle[f];

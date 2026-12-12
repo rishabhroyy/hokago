@@ -525,6 +525,11 @@ async function processDownload(job: Job<DownloadJobData>): Promise<void> {
         .map((id) => mediaFile.subtitleTracks.find((t) => t.id === id))
         .find((t): t is NonNullable<typeof t> => !!t?.requiresBurnIn);
       const outputPath = path.join(tmpDir, "media.mp4");
+      const videoStream = await db.mediaStream.findFirst({
+        where: { mediaFileId: mediaFile.id, type: "VIDEO" },
+        orderBy: { streamIndex: "asc" },
+        select: { codec: true, bitDepth: true },
+      });
       const encode = (hw: HwaccelState | undefined) =>
         buildDownloadArgs({
           inputPath: mediaFile.path,
@@ -536,6 +541,8 @@ async function processDownload(job: Job<DownloadJobData>): Promise<void> {
             : undefined,
           hwaccel: hw,
           videoCodec: pickVideoEncoder(["h264"], hw),
+          sourceVideoCodec: videoStream?.codec ?? null,
+          bitDepth: videoStream?.bitDepth ?? null,
         });
       try {
         // Offline encodes are quality-first: same encoder selection as live

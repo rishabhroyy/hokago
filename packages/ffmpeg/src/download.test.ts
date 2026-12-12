@@ -1,0 +1,41 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { buildDownloadArgs } from "./download.js";
+import type { HwaccelState } from "./hwaccel.js";
+
+const nvenc: HwaccelState = {
+  requested: "auto",
+  method: "nvenc",
+  device: "0",
+  available: [{ method: "nvenc", device: "0" }],
+  encoders: new Set(["h264_nvenc"]),
+  filters: new Set(["scale_npp"]),
+  decoders: new Set(["hevc_cuvid"]),
+  disabledAfterFailure: false,
+  note: null,
+};
+const base = { inputPath: "/in.mkv", outputPath: "/out.mp4", hwaccel: nvenc, videoCodec: "h264_nvenc", maxHeight: 720 };
+const encoder = (args: string[]) => args[args.lastIndexOf("-c:v") + 1];
+
+// The K-On green-video bug: 10-bit HEVC must never go through the generic cuda hwaccel.
+test("10-bit HEVC on nvenc decodes with hevc_cuvid, encodes with nvenc", () => {
+  const args = buildDownloadArgs({ ...base, sourceVideoCodec: "hevc", bitDepth: 10 });
+  assert.equal(args.includes("-hwaccel"), false);
+  assert.deepEqual(args.slice(args.indexOf("hevc_cuvid") - 1, args.indexOf("hevc_cuvid") + 1), ["-c:v", "hevc_cuvid"]);
+  assert.ok(args.indexOf("hevc_cuvid") < args.indexOf("-i"));
+  assert.equal(encoder(args), "h264_nvenc");
+});
+
+test("10-bit HEVC on nvenc without hevc_cuvid: software decode, still nvenc encode", () => {
+  const args = buildDownloadArgs({ ...base, hwaccel: { ...nvenc, decoders: new Set() }, sourceVideoCodec: "hevc", bitDepth: 10 });
+  assert.equal(args.includes("-hwaccel"), false);
+  assert.equal(args.includes("hevc_cuvid"), false);
+  assert.equal(encoder(args), "h264_nvenc");
+});
+
+test("8-bit sources keep the generic cuda hwaccel decode", () => {
+  const args = buildDownloadArgs({ ...base, sourceVideoCodec: "hevc", bitDepth: 8 });
+  assert.equal(args[args.indexOf("-hwaccel") + 1], "cuda");
+  assert.equal(args.includes("hevc_cuvid"), false);
+});

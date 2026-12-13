@@ -91,20 +91,36 @@ async function shell() {
   return cached ? isolated(cached) : Response.error();
 }
 
-// When the last page load had to fall back to the cached shell. The page asks
-// (main.tsx, "nav-fell-back") so it doesn't wait out its own server check too.
-let navFellBackAt = 0;
+// When the server last failed to answer (a page load, the font list, a poster);
+// cleared by any answer. While it's recent, cached copies are served without
+// waiting on the network again, and the page skips its own boot check
+// (main.tsx asks "nav-fell-back").
+let serverDownAt = 0;
+const serverDown = () => self.navigator.onLine === false || Date.now() - serverDownAt < 30_000;
+const track = (p) =>
+  p.then(
+    (res) => ((serverDownAt = 0), res),
+    (err) => {
+      serverDownAt = Date.now();
+      throw err;
+    },
+  );
 self.addEventListener("message", (event) => {
-  if (event.data === "nav-fell-back") event.ports[0]?.postMessage(Date.now() - navFellBackAt < 10_000);
+  if (event.data === "nav-fell-back") event.ports[0]?.postMessage(serverDown());
 });
 
 async function navigate(request) {
   const fallback = () => {
-    navFellBackAt = Date.now();
+    serverDownAt = Date.now();
     return shell();
   };
-  // The link is known to be down: no point waiting on the network.
-  if (self.navigator.onLine === false) return fallback();
+  // Known down (link off, or the server just failed to answer): the shell now.
+  // A background request still notices the server coming back; the 30 s
+  // window isn't extended by these, so the network gets tried again after it.
+  if (serverDown()) {
+    track(fetch(request)).catch(() => {});
+    return shell();
+  }
   try {
     const res = await Promise.race([
       fetch(request),
@@ -113,6 +129,7 @@ async function navigate(request) {
     // Only a 2xx HTML document is a page. Anything else (an API route that
     // shares a page's path, like /downloads, or a proxy's 502 while hokago
     // is down) gets the cached shell instead.
+    serverDownAt = 0;
     if (res.ok && (res.headers.get("content-type") ?? "").includes("text/html")) return res;
     // A navigation redirect (e.g. SSO/forward-auth bouncing to its login
     // page) arrives as an opaqueredirect: hand it back so the browser follows
@@ -138,9 +155,9 @@ async function cacheFirst(request, cacheName) {
 async function fontList(request) {
   const cache = await caches.open(FONTS);
   try {
-    if (self.navigator.onLine === false || Date.now() - navFellBackAt < 10_000) throw new Error("offline");
+    if (serverDown()) throw new Error("offline");
     // Boot waits on this list: same short deadline as the page itself.
-    const res = await withTimeout(request, NAV_TIMEOUT_MS);
+    const res = await track(withTimeout(request, NAV_TIMEOUT_MS));
     if (res.ok) await cache.put("/fonts", res.clone());
     return res;
   } catch {
@@ -152,15 +169,20 @@ async function fontList(request) {
 async function artwork(event) {
   const request = event.request;
   const cached = () => caches.match(request, { cacheName: ARTWORK });
-  if (self.navigator.onLine === false) {
+  const network = track(fetch(request));
+  network.catch(() => {});
+  if (serverDown()) {
+    // Known down: the saved copy now (the fetch above still runs, and notices recovery).
     const hit = await cached();
     if (hit) return isolated(hit);
   }
-  const network = fetch(request);
-  network.catch(() => {}); // the race below may settle without it
   // A hung server (see FALLBACK_TIMEOUT_MS) shouldn't leave a download's
   // poster blank: after the deadline a cached copy wins; with none, keep waiting.
-  const slow = new Promise((resolve) => setTimeout(resolve, FALLBACK_TIMEOUT_MS)).then(cached).then((hit) => (hit ? isolated(hit) : network));
+  const slow = new Promise((resolve) => setTimeout(resolve, FALLBACK_TIMEOUT_MS)).then(cached).then((hit) => {
+    if (!hit) return network;
+    serverDownAt = Date.now(); // hung, not refused: still counts as down
+    return isolated(hit);
+  });
   try {
     return await Promise.race([network, slow]);
   } catch (err) {

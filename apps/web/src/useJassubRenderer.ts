@@ -20,6 +20,18 @@ import JASSUB from "jassub";
 import jassubWorkerUrl from "jassub/dist/worker/worker.js?worker&url";
 import jassubWasmUrl from "jassub/dist/wasm/jassub-worker.wasm?url";
 import jassubModernWasmUrl from "jassub/dist/wasm/jassub-worker-modern.wasm?url";
+import jassubDefaultFontUrl from "jassub/dist/default.woff2?url";
+
+// JASSUB's fallback font, read by the page (always through the service worker)
+// and handed over as bytes: left to itself the renderer fetches it from its own
+// worker, which offline may not reach the SW's copy. A download with no fonts
+// of its own (or a style naming a font it lacks) renders with this.
+let defaultFont: Promise<Uint8Array | null> | null = null;
+const loadDefaultFont = () =>
+  (defaultFont ??= fetch(jassubDefaultFontUrl)
+    .then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(String(r.status)))))
+    .then((b) => new Uint8Array(b))
+    .catch(() => ((defaultFont = null), null)));
 
 import type { FontDescriptor, SubtitleTrackInfo } from "@hokago/contract/media-files";
 
@@ -66,14 +78,17 @@ export function useJassubRenderer({
     failedRef.current = false;
     let instance = null as JASSUB | null;
     let cancelled = false;
-    const create = (source: { subUrl: string } | { subContent: string; fonts: Uint8Array[] }) => {
+    const create = (
+      source: { subUrl: string } | { subContent: string; fonts: Uint8Array[] },
+      fallbackFont?: Uint8Array | null,
+    ) => {
       instance = new JASSUB({
         video: videoEl,
         ...source,
         workerUrl: jassubWorkerUrl,
         wasmUrl: jassubWasmUrl,
         modernWasmUrl: jassubModernWasmUrl,
-        availableFonts: fontsMap,
+        availableFonts: fallbackFont ? { ...fontsMap, "liberation sans": fallbackFont } : fontsMap,
         // ASS cue times are media-absolute; the video clock is timeline-relative
         // (resume/restart rebase). Without the offset every resumed session's
         // subs lag by the whole resume position. Read at creation and kept in
@@ -83,9 +98,9 @@ export function useJassubRenderer({
       watch(instance);
     };
     if (local) {
-      void Promise.all([local.subContent(track.id), local.fonts()]).then(([text, fonts]) => {
+      void Promise.all([local.subContent(track.id), local.fonts(), loadDefaultFont()]).then(([text, fonts, fallback]) => {
         if (cancelled) return;
-        if (text) create({ subContent: text, fonts });
+        if (text) create({ subContent: text, fonts }, fallback);
         else onRenderFailed();
       });
     } else {

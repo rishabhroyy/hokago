@@ -12,24 +12,6 @@ import { ContextMenu } from "../ui/ContextMenu";
 import { Hero, pickArt } from "../ui/Hero";
 import { continueWatchingToTile, cardToTile } from "../ui/tile-mapping";
 import { hideSplash, holdSplash, preloadImage } from "../splash";
-import { useDownloadedIds, useLibraryVersion } from "../downloads";
-import { offlineEntries } from "../offline";
-import { useOnline } from "../useConnectivity";
-
-/** Offline's first rail: everything on this device, a show once, newest first. */
-function downloadedTiles(): TileItem[] {
-  const shows = new Map<string, number>();
-  const tiles: TileItem[] = [];
-  for (const e of [...offlineEntries()].sort((a, b) => b.savedAt.localeCompare(a.savedAt))) {
-    const id = e.seriesId ?? e.mediaItemId;
-    if (e.seriesId) shows.set(id, (shows.get(id) ?? 0) + 1);
-    if (!tiles.some((t) => t.id === id)) tiles.push({ id, title: e.title, posterUrl: e.posterUrl ?? null, subLabel: "Movie" });
-  }
-  return tiles.map((t) => {
-    const n = shows.get(t.id);
-    return n ? { ...t, subLabel: `${n} ${n === 1 ? "episode" : "episodes"}` } : t;
-  });
-}
 
 function shuffle<T>(arr: readonly T[]): T[] {
   const a = [...arr];
@@ -96,27 +78,7 @@ export function HomeView() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [home?.rows]);
 
-  const online = useOnline();
-  const ids = useDownloadedIds();
-  const libraryVersion = useLibraryVersion();
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  const savedTiles = useMemo(downloadedTiles, [libraryVersion]);
-  // Offline the page stays the page: same rails from the last visit, what's
-  // on this device first in each (the rest greys out in Tile), and the hero
-  // only cycles titles that can actually open.
-  const canOpen = (id?: string | null) => !!id && ids.has(id);
-  const shownRows = useMemo(
-    () =>
-      online
-        ? rows
-        : rows.map((r) => ({
-            ...r,
-            items: [...r.items].sort((a, b) => Number(canOpen(b.detailId ?? b.id)) - Number(canOpen(a.detailId ?? a.id))),
-          })),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [rows, online, ids],
-  );
-  const slides = (home?.slides ?? []).filter((s) => online || canOpen(s.detailId) || canOpen(s.mediaItemId));
+  const slides = home?.slides ?? [];
 
   // Warm the detail cache for the first slide — "Details" is the most likely
   // next click once the carousel lands on it.
@@ -221,9 +183,6 @@ export function HomeView() {
       {/* the first rail rides up into the hero's fade */}
       <div className={`relative z-[2] ${slides.length > 0 ? "-mt-10 max-[820px]:-mt-4" : "pt-6"}`}>
 
-      {!online && savedTiles.length > 0 && (
-        <Row title="Downloaded" items={savedTiles} onOpen={openDetail} onPrefetch={prefetch} />
-      )}
       {continueWatchingTiles.length > 0 && (
         <Row
           title="Continue watching"
@@ -233,7 +192,7 @@ export function HomeView() {
           onContextMenu={onTileMenu}
         />
       )}
-      {shownRows.map((row) => (
+      {rows.map((row) => (
         <Row
           key={row.id}
           title={row.title}

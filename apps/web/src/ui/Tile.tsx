@@ -2,7 +2,6 @@ import { useRef, useState } from "react";
 import { Icon, type IconName } from "./icons";
 import { useWiiSound } from "./useWiiSound";
 import { useDownloadedIds } from "../downloads";
-import { useOnline } from "../useConnectivity";
 
 export const HUE_CLASS: Record<number, string> = {
   1: "bg-gradient-to-br from-p1a to-p1b",
@@ -59,10 +58,7 @@ export function Tile({
   const artRef = useRef<HTMLDivElement>(null);
   const s = useWiiSound();
   // A movie, an episode, or a show with something saved on this device.
-  const ids = useDownloadedIds();
-  const downloaded = ids.has(item.id);
-  // Offline, only what can open greys in — like a music app's offline library.
-  const unavailable = !useOnline() && !downloaded && !(item.detailId && ids.has(item.detailId));
+  const downloaded = useDownloadedIds().has(item.id);
   const card = !!item.landscape;
   const upNext = item.badge === "Up next";
   // nothing on the server yet: quieter art instead of a pill on every poster
@@ -80,9 +76,8 @@ export function Tile({
 
   return (
     <button
-      className={`group block w-full text-left ${unavailable ? "pointer-events-none cursor-default opacity-35 grayscale" : "cursor-pointer"}`}
-      disabled={unavailable}
-      aria-label={unavailable ? `${item.title}, not downloaded` : item.title}
+      className="group block w-full cursor-pointer text-left"
+      aria-label={item.title}
       title={notHere ? "Not on this server yet" : undefined}
       onPointerEnter={() => {
         s.hover();

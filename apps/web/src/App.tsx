@@ -16,7 +16,7 @@ import { DownloadsView } from "./views/DownloadsView";
 import { WatchPage } from "./WatchPage";
 import { AdminView } from "./admin/AdminView";
 import { getSetupState } from "./setup-state";
-import { useConnectivity } from "./useConnectivity";
+import { useConnectivity, useOnline } from "./useConnectivity";
 import { useProfileId } from "./profile";
 import { Icon } from "./ui/icons";
 import { hideSplashUnlessHeld } from "./splash";
@@ -24,8 +24,12 @@ import { InstallPrompt } from "./ui/InstallPrompt";
 
 function Shell() {
   const { route } = useRouter();
-  // Offline is the same app: home, libraries and search render their last-seen
-  // data with what isn't on this device greyed out (browse-api, Tile).
+  const online = useOnline();
+  // Offline, browsing has nothing to show — home, libraries and search open
+  // your downloads instead (title pages of downloaded things still work).
+  if (!online && (route.view === "home" || route.view === "library" || route.view === "search")) {
+    return <ShellRoutes route={{ view: "downloads", seriesId: null }} />;
+  }
   return <ShellRoutes route={route} />;
 }
 
@@ -81,7 +85,9 @@ function Chrome() {
   return (
     <>
       {route.view !== "admin" && !signedOut && <TopNav />}
-      {!online && route.view !== "player" && route.view !== "admin" && <OfflineBanner />}
+      {!online && !["downloads", "home", "library", "search", "player", "admin"].includes(route.view) && (
+        <OfflineBanner />
+      )}
       {justReconnected && route.view !== "admin" && (
         <div className="pointer-events-none fixed inset-x-0 bottom-[calc(var(--hokago-safe-bottom)+1.5rem)] z-50 flex justify-center">
           <div className="pointer-events-auto rounded-full border border-emerald-500/40 bg-emerald-500/90 px-5 py-2.5 text-meta font-bold text-white shadow-panel backdrop-blur">

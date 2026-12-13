@@ -16,11 +16,9 @@
  *  - UI fonts (/fonts list + /fonts/<hash> files): the self-hosted fonts
  *    the app and subtitles render with. Files are hash-addressed and
  *    immutable → cache first; the list → network first, cache fallback.
- *  - artwork: network as usual, and every poster seen is also kept in
- *    `hokago-artwork-seen` (the newest SEEN_MAX) so offline browsing looks
- *    like the last visit. When the network fails: the copy the page saved
- *    for a downloaded title (`hokago-artwork`, offline.ts, never trimmed),
- *    else the seen copy.
+ *  - artwork: network as usual; only when that fails, the copy the page
+ *    saved into `hokago-artwork` for a downloaded title (offline.ts) — so
+ *    posters still show offline. The SW never adds to that cache itself.
  *  - everything else — API, media, /health, download artifacts — is never
  *    touched: straight to the network, never cached.
  *
@@ -34,15 +32,14 @@ const PRECACHE = __PRECACHE__;
 const SHELL = `hokago-shell-${VERSION}`;
 const FONTS = "hokago-fonts";
 const ARTWORK = "hokago-artwork";
-const SEEN = "hokago-artwork-seen";
-// ponytail: plain FIFO trim by insertion order; an LRU if offline posters go missing in big libraries
-const SEEN_MAX = 600;
 // Short on purpose: past it a live-but-slow server just gets the cached shell (same app).
 const NAV_TIMEOUT_MS = 3000;
 // A server powered off behind a VPN (tailscale) doesn't refuse connections —
 // fetch just hangs. Anything with a cached fallback gives up after this.
 const FALLBACK_TIMEOUT_MS = 4000;
 const withTimeout = (request, ms) => fetch(request, { signal: AbortSignal.timeout(ms) });
+// Caches from the old "offline looks like online" mode: deleted on activate.
+const RETIRED = ["hokago-artwork-seen", "hokago-offline-data"];
 const PRECACHED = new Set(PRECACHE);
 
 function isolated(res) {
@@ -82,7 +79,7 @@ self.addEventListener("activate", (event) => {
   event.waitUntil(
     (async () => {
       for (const key of await caches.keys()) {
-        if (key.startsWith("hokago-shell-") && key !== SHELL) await caches.delete(key);
+        if ((key.startsWith("hokago-shell-") && key !== SHELL) || RETIRED.includes(key)) await caches.delete(key);
       }
       await self.clients.claim();
     })(),
@@ -137,23 +134,13 @@ async function fontList(request) {
   }
 }
 
-async function keepSeen(request, res) {
-  const cache = await caches.open(SEEN);
-  await cache.put(request, res);
-  const keys = await cache.keys();
-  for (const k of keys.slice(0, Math.max(0, keys.length - SEEN_MAX))) await cache.delete(k);
-}
-
 async function artwork(event) {
   const request = event.request;
-  const cached = () => caches.match(request, { cacheName: ARTWORK }).then((hit) => hit ?? caches.match(request, { cacheName: SEEN }));
-  const network = fetch(request).then((res) => {
-    if (res.status === 200) event.waitUntil(keepSeen(request, res.clone()).catch(() => {}));
-    return res;
-  });
+  const cached = () => caches.match(request, { cacheName: ARTWORK });
+  const network = fetch(request);
   network.catch(() => {}); // the race below may settle without it
-  // A hung server (see FALLBACK_TIMEOUT_MS) shouldn't leave posters blank:
-  // after the deadline a cached copy wins; with none, keep waiting.
+  // A hung server (see FALLBACK_TIMEOUT_MS) shouldn't leave a download's
+  // poster blank: after the deadline a cached copy wins; with none, keep waiting.
   const slow = new Promise((resolve) => setTimeout(resolve, FALLBACK_TIMEOUT_MS)).then(cached).then((hit) => (hit ? isolated(hit) : network));
   try {
     return await Promise.race([network, slow]);

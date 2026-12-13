@@ -68,7 +68,9 @@ export async function registerMetadataRoutes(app: ZodFastifyInstance): Promise<v
   // A hung provider must not hang the endpoint — race each search against a
   // hard deadline; a timed-out provider reports itself unavailable for this
   // request instead of failing the whole search.
-  const SEARCH_TIMEOUT_MS = 12_000;
+  // Providers run in parallel, so this is the whole search's worst case — it
+  // must stay under the web client's 10 s request timeout (api-client.ts).
+  const SEARCH_TIMEOUT_MS = 8_000;
   async function searchOne(name: string, query: MetadataQuery) {
     return Promise.race([
       providers[name]!.search(query),
@@ -102,15 +104,11 @@ export async function registerMetadataRoutes(app: ZodFastifyInstance): Promise<v
       const names: ("TVMAZE" | "WIKIPEDIA" | "ANILIST" | "MAL")[] =
         req.query.kind === "MOVIE" ? ["WIKIPEDIA", "ANILIST", "MAL"] : ["TVMAZE", "WIKIPEDIA", "ANILIST", "MAL"];
 
-      const candidates = [];
-      for (const name of names) {
-        try {
-          const { matches } = await searchOne(name, query);
-          candidates.push(...matches.map((m) => toCandidate(name, m)));
-        } catch {
-          // one provider down (rate-limited, unreachable) must not kill the search
-        }
-      }
+      // All at once: one slow or rate-limited provider (AniList throttles hard)
+      // used to stack its full timeout onto every other provider's. A provider
+      // that fails or times out just contributes nothing.
+      const results = await Promise.allSettled(names.map((name) => searchOne(name, query)));
+      const candidates = results.flatMap((r, i) => (r.status === "fulfilled" ? r.value.matches.map((m) => toCandidate(names[i]!, m)) : []));
       return { candidates };
     },
   );

@@ -2296,6 +2296,10 @@ export function WatchPage({ mediaFileId }: { mediaFileId: string }) {
             slots={{
               // vidstack shows Cast wherever the browser supports it; Chromecast is permanently out (CLAUDE.md #12).
               googleCastButton: null,
+              // AirPlay hands the receiver our URL to fetch itself — it has neither
+              // the login nor (off the tailnet) a route to the server, so it shows
+              // a blank screen. Out: Screen Mirroring or Infuse cover it.
+              airPlayButton: null,
               currentTime: (
                 <PlayerTimeClock
                   kind="current"

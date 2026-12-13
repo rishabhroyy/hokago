@@ -95,9 +95,10 @@ function SeasonGrid({
           >
             <div className="relative">
               <div
-                className={`tile-art relative aspect-video overflow-hidden rounded-[10px] ${ep.posterUrl ? "bg-paper-2" : HUE_CLASS[hueFor(ep.id)]} ${ep.watched ? "grayscale-[0.4] opacity-55 transition-[opacity,filter] duration-200 group-hover:grayscale-0 group-hover:opacity-95" : ""}`}
+                className={`tile-art relative aspect-video overflow-hidden rounded-[10px] ${ep.posterUrl && !unavailable ? "bg-paper-2" : HUE_CLASS[hueFor(ep.id)]} ${ep.watched ? "grayscale-[0.4] opacity-55 transition-[opacity,filter] duration-200 group-hover:grayscale-0 group-hover:opacity-95" : ""}`}
               >
-                {ep.posterUrl ? (
+                {/* offline, only downloaded episodes have their still saved — don't ask for the rest */}
+                {ep.posterUrl && !unavailable ? (
                   <img src={ep.posterUrl} alt={ep.title} loading="lazy" className="h-full w-full object-cover" />
                 ) : (
                   <span className="absolute inset-0 flex items-center justify-center">

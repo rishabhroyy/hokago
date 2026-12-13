@@ -33,6 +33,19 @@ const loadDefaultFont = () =>
     .then((b) => new Uint8Array(b))
     .catch(() => ((defaultFont = null), null)));
 
+// Same for the renderer's wasm: offline (Firefox), the worker's own fetch of it
+// fails with a NetworkError and the renderer never starts. The page reads both
+// builds through the SW and hands the worker blob: URLs, which need no network.
+let wasmBlobs: Promise<{ wasmUrl: string; modernWasmUrl: string } | null> | null = null;
+const blobUrl = (url: string) =>
+  fetch(url)
+    .then((r) => (r.ok ? r.blob() : Promise.reject(new Error(String(r.status)))))
+    .then((b) => URL.createObjectURL(new Blob([b], { type: "application/wasm" })));
+const loadWasmBlobs = () =>
+  (wasmBlobs ??= Promise.all([blobUrl(jassubWasmUrl), blobUrl(jassubModernWasmUrl)])
+    .then(([wasmUrl, modernWasmUrl]) => ({ wasmUrl, modernWasmUrl }))
+    .catch(() => ((wasmBlobs = null), null)));
+
 import type { FontDescriptor, SubtitleTrackInfo } from "@hokago/contract/media-files";
 
 /** A downloaded title's ASS text + packaged fonts, read from OPFS. */
@@ -81,14 +94,19 @@ export function useJassubRenderer({
     const create = (
       source: { subUrl: string } | { subContent: string; fonts: Uint8Array[] },
       fallbackFont?: Uint8Array | null,
+      wasm?: { wasmUrl: string; modernWasmUrl: string } | null,
     ) => {
       instance = new JASSUB({
         video: videoEl,
         ...source,
         workerUrl: jassubWorkerUrl,
-        wasmUrl: jassubWasmUrl,
-        modernWasmUrl: jassubModernWasmUrl,
-        availableFonts: fallbackFont ? { ...fontsMap, "liberation sans": fallbackFont } : fontsMap,
+        wasmUrl: wasm?.wasmUrl ?? jassubWasmUrl,
+        modernWasmUrl: wasm?.modernWasmUrl ?? jassubModernWasmUrl,
+        // Downloaded playback brings its fonts as bytes; server font URLs would
+        // be fetched by the worker, which fails offline.
+        availableFonts: local
+          ? fallbackFont ? { "liberation sans": fallbackFont } : {}
+          : fallbackFont ? { ...fontsMap, "liberation sans": fallbackFont } : fontsMap,
         // ASS cue times are media-absolute; the video clock is timeline-relative
         // (resume/restart rebase). Without the offset every resumed session's
         // subs lag by the whole resume position. Read at creation and kept in
@@ -98,7 +116,7 @@ export function useJassubRenderer({
       watch(instance);
     };
     if (local) {
-      void Promise.all([local.subContent(track.id), local.fonts(), loadDefaultFont()]).then(([text, fonts, fallback]) => {
+      void Promise.all([local.subContent(track.id), local.fonts(), loadDefaultFont(), loadWasmBlobs()]).then(([text, fonts, fallback, wasm]) => {
         if (cancelled) return;
         // One line per attempt, so a "subs don't show offline" report says how far it got.
         console.info("[hokago subs] saved track", track.id, {
@@ -106,9 +124,10 @@ export function useJassubRenderer({
           dialogues: text?.match(/^Dialogue:/gm)?.length ?? 0,
           fonts: fonts.length,
           fallbackFont: !!fallback,
+          wasm: !!wasm,
           online: navigator.onLine,
         });
-        if (text) create({ subContent: text, fonts }, fallback);
+        if (text) create({ subContent: text, fonts }, fallback, wasm);
         else onRenderFailed();
       });
     } else {

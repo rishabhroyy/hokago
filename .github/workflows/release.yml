@@ -105,10 +105,20 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: |
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            echo "release $TAG already exists, leaving it alone"; exit 0
-          fi
           notes=".github/release-notes/$TAG.md"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            # Deleting a tag turns its release into a draft; a re-pushed tag
+            # publishes that draft with the current notes. A published release
+            # is left alone.
+            if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft)" = "true" ]; then
+              args=(--draft=false --latest)
+              [ -f "$notes" ] && args+=(--notes-file "$notes")
+              gh release edit "$TAG" "${args[@]}"
+            else
+              echo "release $TAG already exists, leaving it alone"
+            fi
+            exit 0
+          fi
           if [ -f "$notes" ]; then
             gh release create "$TAG" --title "hokago $TAG" --verify-tag --generate-notes --notes-file "$notes"
           else

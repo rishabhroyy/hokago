@@ -2,6 +2,7 @@ import type { LibrarySummary, MediaCard, MediaItemDetail } from "@hokago/contrac
 import type { HomeResponse, HomeRow, HomeSlide } from "@hokago/contract/home";
 import { api } from "./api-client";
 import { cacheArtwork, queuedWatch } from "./offline";
+import { isOnline } from "./useConnectivity";
 
 export type { LibrarySummary, MediaCard, MediaItemDetail, HomeResponse, HomeRow, HomeSlide };
 // Libraries change only via admin action — one in-flight promise per session
@@ -80,7 +81,18 @@ const detailSettled = new Map<string, MediaItemDetail | null>();
 
 /** The detail if it's already in memory, else undefined. */
 export function peekMediaItemDetail(id: string, profileId?: string | null): MediaItemDetail | null | undefined {
-  return detailSettled.get(`${id}:${profileId ?? ""}`);
+  return (!isOnline() ? savedDetail(id) : undefined) ?? detailSettled.get(`${id}:${profileId ?? ""}`);
+}
+
+/** A downloaded title's saved page, if it has one (and it still parses). */
+function savedDetail(id: string): MediaItemDetail | undefined {
+  const raw = readSnapshots()[id];
+  if (!raw) return undefined;
+  try {
+    return withQueuedProgress(reviveDetail(raw));
+  } catch {
+    return undefined; // a snapshot from an older shape: refreshed next time online
+  }
 }
 
 
@@ -192,14 +204,20 @@ function fetchMediaItemDetailUncached(id: string, profileId?: string | null): Pr
     },
     (err: unknown) => {
       // Server unreachable: a downloaded title still opens from its snapshot.
-      const raw = readSnapshots()[id];
-      if (raw) return withQueuedProgress(reviveDetail(raw));
+      const saved = savedDetail(id);
+      if (saved) return saved;
       throw err;
     },
   );
 }
 
 export async function fetchMediaItemDetail(id: string, profileId?: string | null): Promise<MediaItemDetail | null> {
+  // Offline: the saved page, straight away — no request (or a cached promise
+  // from before the connection dropped) to wait on.
+  if (!isOnline()) {
+    const saved = savedDetail(id);
+    if (saved) return saved;
+  }
   const key = `${id}:${profileId ?? ""}`;
   if (!detailCache.has(key)) {
     const p = fetchMediaItemDetailUncached(id, profileId);

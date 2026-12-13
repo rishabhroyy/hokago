@@ -228,6 +228,8 @@ export function DetailView({ itemId }: { itemId: string }) {
   const reduced = useReducedMotion();
   // A warm (prefetched) title renders on its very first frame.
   const [item, setItem] = useState<MediaItemDetail | null>(() => peekMediaItemDetail(itemId, profileId) ?? null);
+  // Offline and this title isn't downloaded (no saved page): say so instead of skeletons.
+  const [missing, setMissing] = useState(false);
   const [selectedAudio, setSelectedAudio] = useState<number | null>(() => item?.audioTracks[0]?.streamIndex ?? null);
   const [menu, setMenu] = useState<{ x: number; y: number; ep: EpisodeCard } | null>(null);
   const [titleMenu, setTitleMenu] = useState<{ x: number; y: number } | null>(null);
@@ -236,14 +238,19 @@ export function DetailView({ itemId }: { itemId: string }) {
   const downloaded = useDownloadedIds();
 
   useEffect(() => {
-    if (!profileId) return;
+    // Online the page waits for the profile (watch state is per profile);
+    // offline the saved page needs none.
+    if (!profileId && online) return;
+    setMissing(false);
     fetchMediaItemDetail(itemId, profileId)
       .then((detail) => {
         setItem(detail);
         setSelectedAudio((cur) => cur ?? detail?.audioTracks[0]?.streamIndex ?? null);
       })
-      .catch(() => {});
-  }, [itemId, profileId]);
+      .catch(() => {
+        if (!online) setMissing(true);
+      });
+  }, [itemId, profileId, online]);
 
   const episodesBySeason = useMemo(() => {
     if (!item) return [];
@@ -256,6 +263,15 @@ export function DetailView({ itemId }: { itemId: string }) {
     return [...groups.entries()];
   }, [item]);
 
+  if (!item && missing) {
+    return (
+      <div className="page flex flex-col items-center px-6 py-[96px] text-center">
+        <Icon name="wifi-off" className="h-10 w-10 text-wii opacity-65" />
+        <p className="section-title mt-[14px]">Not available offline</p>
+        <span className="mt-1 text-body text-ink-2">Only downloaded titles open without a connection.</span>
+      </div>
+    );
+  }
   if (!item) {
     return <DetailSkeleton itemId={itemId} />;
   }

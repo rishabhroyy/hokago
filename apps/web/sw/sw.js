@@ -172,9 +172,11 @@ async function artwork(event) {
   const network = track(fetch(request));
   network.catch(() => {});
   if (serverDown()) {
-    // Known down: the saved copy now (the fetch above still runs, and notices recovery).
+    // Known down: the saved copy now, or a miss now — never a request left
+    // hanging on a dead server (with tailscale they never settle). The fetch
+    // above still runs and notices recovery.
     const hit = await cached();
-    if (hit) return isolated(hit);
+    return hit ? isolated(hit) : new Response(null, { status: 404 });
   }
   // A hung server (see FALLBACK_TIMEOUT_MS) shouldn't leave a download's
   // poster blank: after the deadline a cached copy wins; with none, keep waiting.

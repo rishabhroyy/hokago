@@ -13,17 +13,23 @@ import { SearchView } from "./views/SearchView";
 import { PartyView } from "./views/PartyView";
 import { NotFoundView } from "./views/NotFoundView";
 import { DownloadsView } from "./views/DownloadsView";
+import { OfflineShelf } from "./views/OfflineShelf";
 import { WatchPage } from "./WatchPage";
 import { AdminView } from "./admin/AdminView";
 import { getSetupState } from "./setup-state";
-import { useConnectivity } from "./useConnectivity";
+import { useConnectivity, useOnline } from "./useConnectivity";
 import { useProfileId } from "./profile";
-import { Icon } from "./ui/icons";
 import { hideSplashUnlessHeld } from "./splash";
 import { InstallPrompt } from "./ui/InstallPrompt";
 
 function Shell() {
   const { route } = useRouter();
+  const online = useOnline();
+  // Offline the app is one shelf of what's downloaded: home, libraries, search
+  // and the Downloads list all land there (title pages and the player still work).
+  if (!online && (["home", "library", "search"].includes(route.view) || (route.view === "downloads" && !route.seriesId))) {
+    return <OfflineShelf />;
+  }
   return <ShellRoutes route={route} />;
 }
 
@@ -79,9 +85,6 @@ function Chrome() {
   return (
     <>
       {route.view !== "admin" && !signedOut && <TopNav />}
-      {!online && !["player", "admin"].includes(route.view) && (
-        <OfflineBanner />
-      )}
       {justReconnected && route.view !== "admin" && (
         <div className="pointer-events-none fixed inset-x-0 bottom-[calc(var(--hokago-safe-bottom)+1.5rem)] z-50 flex justify-center">
           <div className="pointer-events-auto rounded-full border border-emerald-500/40 bg-emerald-500/90 px-5 py-2.5 text-meta font-bold text-white shadow-panel backdrop-blur">
@@ -92,19 +95,6 @@ function Chrome() {
       <Shell />
       <InstallPrompt />
     </>
-  );
-}
-
-function OfflineBanner() {
-  const { navigate } = useRouter();
-  return (
-    <button
-      onClick={() => navigate(paths.downloads())}
-      className="fixed bottom-[calc(var(--hokago-safe-bottom)+1rem)] left-1/2 z-40 flex -translate-x-1/2 items-center gap-2 whitespace-nowrap rounded-full border border-line bg-card/90 px-4 py-2.5 text-small font-semibold text-ink-2 shadow-panel backdrop-blur-md transition-colors hover:text-ink"
-    >
-      <Icon name="wifi-off" className="h-3.5 w-3.5 text-wii-deep" />
-      Offline
-    </button>
   );
 }
 

@@ -1,29 +1,19 @@
 import type { LibrarySummary, MediaCard, MediaItemDetail } from "@hokago/contract/browse";
 import type { HomeResponse, HomeRow, HomeSlide } from "@hokago/contract/home";
 import { api } from "./api-client";
-import { cacheArtwork, offlineEntries, queuedWatch } from "./offline";
-import { isOnline } from "./useConnectivity";
+import { cacheArtwork, queuedWatch } from "./offline";
 
 export type { LibrarySummary, MediaCard, MediaItemDetail, HomeResponse, HomeRow, HomeSlide };
 // Libraries change only via admin action — one in-flight promise per session
 // is fine, and it keeps TopNav/Home/Library from triple-fetching on mount.
 let librariesPromise: Promise<LibrarySummary[]> | null = null;
 
-const LIBRARIES_KEY = "hokago_libraries";
-
 export function fetchLibraries(): Promise<LibrarySummary[]> {
   if (!librariesPromise) {
     librariesPromise = api.GET("/libraries").then(
-      ({ data }) => {
-        if (data) localStorage.setItem(LIBRARIES_KEY, JSON.stringify(data));
-        return data ?? [];
-      },
+      ({ data }) => data ?? [],
       (err: unknown) => {
         librariesPromise = null; // offline boot: retry once the server is back
-        // Offline: the libraries something is downloaded from.
-        const used = new Set(savedTitles().map((t) => t.libraryId));
-        const saved = readJson<LibrarySummary[]>(LIBRARIES_KEY, []).filter((l) => used.has(l.id));
-        if (saved.length) return saved;
         throw err;
       },
     );
@@ -38,9 +28,8 @@ function fixCreatedAt<T extends { createdAt: string | null }>(item: T): Omit<T, 
 }
 
 export async function fetchLibraryItems(id: string): Promise<MediaCard[]> {
-  const res = await api.GET("/libraries/{id}/items", { params: { path: { id } } }).catch(() => null);
-  if (!res) return savedTitles().filter((t) => t.libraryId === id);
-  return (res.data ?? []).map(fixCreatedAt);
+  const { data } = await api.GET("/libraries/{id}/items", { params: { path: { id } } });
+  return (data ?? []).map(fixCreatedAt);
 }
 
 // Search index: every top-level title across all libraries, fetched lazily the
@@ -49,7 +38,6 @@ export async function fetchLibraryItems(id: string): Promise<MediaCard[]> {
 let searchIndexPromise: Promise<MediaCard[]> | null = null;
 
 export function fetchSearchIndex(): Promise<MediaCard[]> {
-  if (!isOnline()) return Promise.resolve(savedTitles());
   if (!searchIndexPromise) {
     searchIndexPromise = fetchLibraries().then((libs) =>
       Promise.all(libs.map((l) => fetchLibraryItems(l.id))).then((lists) => lists.flat()),
@@ -72,9 +60,7 @@ function fixHomeRow(row: ClientHomeRow): HomeRow {
 }
 
 export async function fetchHome(profileId?: string | null): Promise<HomeResponse | null> {
-  const res = await api.GET("/home", { params: profileId ? { query: { profileId } } : {} }).catch(() => null);
-  if (!res) return offlineHome();
-  const { data } = res;
+  const { data } = await api.GET("/home", { params: profileId ? { query: { profileId } } : {} });
   if (!data) return null;
   return {
     continueWatching: data.continueWatching,
@@ -173,7 +159,7 @@ export async function keepDetailOffline(id: string, profileId?: string | null): 
   const { data } = await getDetail(id, profileId).catch(() => ({ data: undefined }));
   if (!data) return;
   writeSnapshot(id, data);
-  // The title's own poster/backdrop — offline home and library tiles show them.
+  // The title's own poster/backdrop — the offline shelf shows them.
   void cacheArtwork(snapshotArt(data));
 }
 
@@ -225,92 +211,14 @@ export async function fetchMediaItemDetail(id: string, profileId?: string | null
   return detailCache.get(key)!;
 }
 
-// ── Offline browsing ────────────────────────────────────────────────────────
-// No server: libraries, home and search are rebuilt from the saved title pages
-// above — the same UI, holding only what's on this device. Nothing else is
-// stored for it (only the tiny library list).
+// ── Offline shelf ───────────────────────────────────────────────────────────
+// Offline, the app is one shelf of what's downloaded (OfflineShelf), built from
+// the saved title pages above — nothing about other titles is stored.
 
-function readJson<T>(key: string, fallback: T): T {
-  try {
-    return (JSON.parse(localStorage.getItem(key) ?? "null") as T | null) ?? fallback;
-  } catch {
-    return fallback;
-  }
-}
-
-/** Downloaded top-level titles (shows and standalone movies). */
-function savedTitles(): MediaItemDetail[] {
-  const all = Object.values(readSnapshots()).map((raw) => withQueuedProgress(reviveDetail(raw)));
+/** Downloaded top-level titles (shows and standalone movies), by title. */
+export function downloadedTitles(): MediaItemDetail[] {
+  const all = Object.values(readSnapshots()).map(reviveDetail);
   const inShow = new Set(all.flatMap((d) => d.movies.map((m) => m.id)));
   const titles = all.filter((d) => (d.kind === "SERIES" || d.kind === "MOVIE") && !inShow.has(d.id));
-  return [...new Map(titles.map((d) => [d.id, d])).values()];
-}
-
-function offlineHome(): HomeResponse {
-  const titles = savedTitles().sort((a, b) => a.sortTitle.localeCompare(b.sortTitle));
-  const byId = new Map(titles.map((t) => [t.id, t]));
-
-  // Started-but-unfinished downloads, newest download first.
-  const continueWatching = offlineEntries()
-    .sort((a, b) => b.savedAt.localeCompare(a.savedAt))
-    .flatMap((e) => {
-      const show = e.seriesId ? byId.get(e.seriesId) : undefined;
-      const own = byId.get(e.mediaItemId);
-      const ep = show && [...show.episodes, ...show.movies].find((x) => x.id === e.mediaItemId);
-      const q = queuedWatch(e.mediaItemId);
-      const positionMs = q?.positionMs ?? ep?.positionMs ?? own?.watch?.positionMs ?? 0;
-      const watched = q?.watched || ep?.watched || own?.watch?.watched;
-      if (watched || positionMs <= 0 || (!show && !own)) return [];
-      return [
-        {
-          mediaItem: {
-            id: e.mediaItemId,
-            kind: e.kind === "EPISODE" ? ("EPISODE" as const) : ("MOVIE" as const),
-            title: e.subtitle ?? e.title,
-            sortTitle: e.title,
-            parentId: e.seriesId ?? null,
-            seasonNumber: e.seasonNumber ?? null,
-            episodeNumber: e.episodeNumber ?? null,
-            year: null,
-            posterUrl: e.posterUrl ?? null,
-            backdropUrl: e.backdropUrl ?? null,
-            mediaFileId: e.mediaFileId,
-          },
-          seriesTitle: show?.title ?? null,
-          detailItemId: show?.id ?? e.mediaItemId,
-          positionMs,
-          durationMs: e.durationMs ?? ep?.runtimeMs ?? own?.watch?.durationMs ?? null,
-          upNext: false,
-        },
-      ];
-    });
-
-  const slides: HomeSlide[] = titles
-    .filter((t) => t.backdropUrl ?? t.posterUrl)
-    .slice(0, 6)
-    .map((t) => ({
-      kind: "RECENTLY_ADDED",
-      label: "Downloaded",
-      title: t.title,
-      sub: t.genres.slice(0, 3).join(" · ") || null,
-      year: t.year,
-      posterUrl: t.posterUrl,
-      backdropUrl: t.backdropUrl,
-      progress: null,
-      timeLeftLabel: null,
-      detailId: t.id,
-      mediaItemId: t.kind === "MOVIE" ? t.id : null,
-      mediaFileId: t.kind === "MOVIE" ? t.mediaFileId : null,
-    }));
-
-  // One rail per library, in the server's library order; old snapshots
-  // (saved before detail carried libraryId) share a plain "Downloaded" rail.
-  const libs = readJson<LibrarySummary[]>(LIBRARIES_KEY, []);
-  const groups = [...libs.map((l) => ({ id: l.id, name: l.name })), { id: undefined, name: "Downloaded" }];
-  const rows: HomeRow[] = groups.flatMap((g) => {
-    const items = titles.filter((t) => (g.id ? t.libraryId === g.id : !libs.some((l) => l.id === t.libraryId)));
-    return items.length ? [{ id: `offline:${g.id ?? "other"}`, title: g.name, subtitle: null, items }] : [];
-  });
-
-  return { continueWatching, slides, rows };
+  return [...new Map(titles.map((d) => [d.id, d])).values()].sort((a, b) => a.sortTitle.localeCompare(b.sortTitle));
 }

@@ -33,10 +33,10 @@ const SHELL = `hokago-shell-${VERSION}`;
 const FONTS = "hokago-fonts";
 const ARTWORK = "hokago-artwork";
 // Short on purpose: past it a live-but-slow server just gets the cached shell (same app).
-const NAV_TIMEOUT_MS = 3000;
+const NAV_TIMEOUT_MS = 1500;
 // A server powered off behind a VPN (tailscale) doesn't refuse connections —
 // fetch just hangs. Anything with a cached fallback gives up after this.
-const FALLBACK_TIMEOUT_MS = 4000;
+const FALLBACK_TIMEOUT_MS = 1500;
 const withTimeout = (request, ms) => fetch(request, { signal: AbortSignal.timeout(ms) });
 // Caches from the old "offline looks like online" mode: deleted on activate.
 const RETIRED = ["hokago-artwork-seen", "hokago-offline-data"];
@@ -91,7 +91,20 @@ async function shell() {
   return cached ? isolated(cached) : Response.error();
 }
 
+// When the last page load had to fall back to the cached shell. The page asks
+// (main.tsx, "nav-fell-back") so it doesn't wait out its own server check too.
+let navFellBackAt = 0;
+self.addEventListener("message", (event) => {
+  if (event.data === "nav-fell-back") event.ports[0]?.postMessage(Date.now() - navFellBackAt < 10_000);
+});
+
 async function navigate(request) {
+  const fallback = () => {
+    navFellBackAt = Date.now();
+    return shell();
+  };
+  // The link is known to be down: no point waiting on the network.
+  if (self.navigator.onLine === false) return fallback();
   try {
     const res = await Promise.race([
       fetch(request),
@@ -108,7 +121,7 @@ async function navigate(request) {
   } catch {
     // offline / server unreachable
   }
-  return shell();
+  return fallback();
 }
 
 async function cacheFirst(request, cacheName) {
@@ -125,7 +138,9 @@ async function cacheFirst(request, cacheName) {
 async function fontList(request) {
   const cache = await caches.open(FONTS);
   try {
-    const res = await withTimeout(request, FALLBACK_TIMEOUT_MS);
+    if (self.navigator.onLine === false || Date.now() - navFellBackAt < 10_000) throw new Error("offline");
+    // Boot waits on this list: same short deadline as the page itself.
+    const res = await withTimeout(request, NAV_TIMEOUT_MS);
     if (res.ok) await cache.put("/fonts", res.clone());
     return res;
   } catch {
@@ -137,6 +152,10 @@ async function fontList(request) {
 async function artwork(event) {
   const request = event.request;
   const cached = () => caches.match(request, { cacheName: ARTWORK });
+  if (self.navigator.onLine === false) {
+    const hit = await cached();
+    if (hit) return isolated(hit);
+  }
   const network = fetch(request);
   network.catch(() => {}); // the race below may settle without it
   // A hung server (see FALLBACK_TIMEOUT_MS) shouldn't leave a download's

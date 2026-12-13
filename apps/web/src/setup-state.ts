@@ -10,7 +10,7 @@ let cached: SetupState = { setupRequired: false };
 export async function fetchSetupState(): Promise<SetupState> {
   try {
     // Boot awaits this before the first render: a hung request = a black screen.
-    const res = await fetch("/setup/state", { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(3000) });
+    const res = await fetch("/setup/state", { headers: { Accept: "application/json" }, signal: AbortSignal.timeout(1500) });
     if (!res.ok) return cached;
     const data = (await res.json()) as SetupState;
     cached = {

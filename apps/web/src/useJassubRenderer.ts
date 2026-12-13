@@ -100,6 +100,14 @@ export function useJassubRenderer({
     if (local) {
       void Promise.all([local.subContent(track.id), local.fonts(), loadDefaultFont()]).then(([text, fonts, fallback]) => {
         if (cancelled) return;
+        // One line per attempt, so a "subs don't show offline" report says how far it got.
+        console.info("[hokago subs] saved track", track.id, {
+          bytes: text?.length ?? 0,
+          dialogues: text?.match(/^Dialogue:/gm)?.length ?? 0,
+          fonts: fonts.length,
+          fallbackFont: !!fallback,
+          online: navigator.onLine,
+        });
         if (text) create({ subContent: text, fonts }, fallback);
         else onRenderFailed();
       });
@@ -123,6 +131,11 @@ export function useJassubRenderer({
 
   function watch(instance: JASSUB) {
     jassubRef.current = instance;
+    const t0 = performance.now();
+    instance.ready.then(
+      () => console.info(`[hokago subs] renderer ready in ${Math.round(performance.now() - t0)} ms`),
+      (err: unknown) => console.warn("[hokago subs] renderer failed", err),
+    );
     instance.ready.catch(() => {
       // `ready` resolves when the worker finished fetching the track + wasm;
       // a rejection kills rendering while the canvas silently stays on top of

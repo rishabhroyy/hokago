@@ -3,6 +3,7 @@ import type { HomeResponse, HomeSlide } from "@hokago/contract/home";
 import { api } from "../api-client";
 import { fetchHome, prefetchMediaItemDetail } from "../browse-api";
 import { useProfileId } from "../profile";
+import { useOnline } from "../useConnectivity";
 import { paths, useRouter } from "../router";
 import { Icon } from "../ui/icons";
 import { LogoMark } from "../ui/Logo";
@@ -29,7 +30,9 @@ let lastHome: { profileId: string | null; data: HomeResponse | null } | null = n
 export function HomeView() {
   const { navigate } = useRouter();
   const profileId = useProfileId();
-  const warm = lastHome && lastHome.profileId === (profileId ?? null) ? lastHome.data : undefined;
+  // Offline home is rebuilt from downloads (fetchHome) — never the online one seen earlier.
+  const online = useOnline();
+  const warm = online && lastHome && lastHome.profileId === (profileId ?? null) ? lastHome.data : undefined;
   const [home, setHome] = useState<HomeResponse | null>(warm ?? null);
   const [loaded, setLoaded] = useState(warm !== undefined);
   const [tileMenu, setTileMenu] = useState<{ x: number; y: number; item: TileItem } | null>(null);
@@ -39,7 +42,7 @@ export function HomeView() {
     fetchHome(profileId)
       .then((data) => {
         if (cancelled) return;
-        lastHome = { profileId: profileId ?? null, data };
+        if (online) lastHome = { profileId: profileId ?? null, data };
         setHome(data);
         setLoaded(true);
         // first paint = hero art already decoded, not a blank billboard filling in
@@ -55,7 +58,7 @@ export function HomeView() {
     return () => {
       cancelled = true;
     };
-  }, [profileId]);
+  }, [profileId, online]);
 
   useEffect(() => {
     if (!lastHome) holdSplash();

@@ -16,7 +16,7 @@ import { DownloadsView } from "./views/DownloadsView";
 import { WatchPage } from "./WatchPage";
 import { AdminView } from "./admin/AdminView";
 import { getSetupState } from "./setup-state";
-import { useConnectivity, useOnline } from "./useConnectivity";
+import { useConnectivity } from "./useConnectivity";
 import { useProfileId } from "./profile";
 import { Icon } from "./ui/icons";
 import { hideSplashUnlessHeld } from "./splash";
@@ -24,12 +24,6 @@ import { InstallPrompt } from "./ui/InstallPrompt";
 
 function Shell() {
   const { route } = useRouter();
-  const online = useOnline();
-  // Offline, browsing has nothing to show — home, libraries and search open
-  // your downloads instead (title pages of downloaded things still work).
-  if (!online && (route.view === "home" || route.view === "library" || route.view === "search")) {
-    return <ShellRoutes route={{ view: "downloads", seriesId: null }} />;
-  }
   return <ShellRoutes route={route} />;
 }
 
@@ -85,7 +79,7 @@ function Chrome() {
   return (
     <>
       {route.view !== "admin" && !signedOut && <TopNav />}
-      {!online && !["downloads", "home", "library", "search", "player", "admin"].includes(route.view) && (
+      {!online && !["player", "admin"].includes(route.view) && (
         <OfflineBanner />
       )}
       {justReconnected && route.view !== "admin" && (

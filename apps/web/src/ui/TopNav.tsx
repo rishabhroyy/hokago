@@ -47,10 +47,10 @@ export function TopNav() {
   const [navOpen, setNavOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
-  // Offline the nav is just Downloads; libraries load (again) once online.
+  // Offline this is the libraries you have downloads from; refreshed on reconnect.
   const online = useOnline();
   useEffect(() => {
-    if (online) fetchLibraries().then(setLibraries).catch(() => {});
+    fetchLibraries().then(setLibraries).catch(() => {});
   }, [online]);
 
   useEffect(() => {
@@ -98,32 +98,24 @@ export function TopNav() {
         <LogoMark className="h-[28px] w-[28px]" />
         hokago
       </button>
-      {!online ? (
-        <div className="flex">
-          <button className={linkCls(true)} onClick={(e) => go(paths.downloads(), e)}>
-            Downloads
+      <div className="flex max-[820px]:hidden">
+        <button className={linkCls(route.view === "home")} onClick={(e) => go(paths.home(), e)}>
+          Home
+        </button>
+        {libraries.map((lib) => (
+          <button
+            key={lib.id}
+            className={linkCls(route.view === "library" && route.libraryId === lib.id)}
+            onClick={(e) => go(paths.library(lib.id), e)}
+          >
+            {lib.name}
           </button>
-        </div>
-      ) : (
-        <div className="flex max-[820px]:hidden">
-          <button className={linkCls(route.view === "home")} onClick={(e) => go(paths.home(), e)}>
-            Home
-          </button>
-          {libraries.map((lib) => (
-            <button
-              key={lib.id}
-              className={linkCls(route.view === "library" && route.libraryId === lib.id)}
-              onClick={(e) => go(paths.library(lib.id), e)}
-            >
-              {lib.name}
-            </button>
-          ))}
-        </div>
-      )}
+        ))}
+      </div>
       <div className="ml-auto flex items-center gap-1">
         <span className="mr-3 text-[14px] font-semibold tabular-nums text-ink-3 max-[1000px]:hidden">{clock.time} {clock.rest.split(" · ")[0]}</span>
         {/* phones: the library tabs fold into this menu */}
-        <div className={`relative hidden ${online ? "max-[820px]:block" : ""}`}>
+        <div className="relative hidden max-[820px]:block">
           <button className={iconBtn(navOpen)} title="Libraries" aria-label="Libraries" onClick={() => setNavOpen((o) => !o)}>
             <Icon name="lib" className="h-[18px] w-[18px]" />
           </button>
@@ -155,21 +147,19 @@ export function TopNav() {
             </div>
           )}
         </div>
-        {downloads && online && (
+        {downloads && (
           <button className={iconBtn(route.view === "downloads")} title="Downloads" aria-label="Downloads" onClick={(e) => go(paths.downloads(), e)}>
             <Icon name="download" className="h-[18px] w-[18px]" />
           </button>
         )}
         {online && (
-          <>
-            <button className={iconBtn(route.view === "party")} title="Watch party" aria-label="Join a watch party" onClick={(e) => go(paths.party(), e)}>
-              <Icon name="users" className="h-[18px] w-[18px]" />
-            </button>
-            <button className={iconBtn(route.view === "search")} title="Search" aria-label="Search" onClick={(e) => go(paths.search(), e)}>
-              <Icon name="search" className="h-[18px] w-[18px]" />
-            </button>
-          </>
+          <button className={iconBtn(route.view === "party")} title="Watch party" aria-label="Join a watch party" onClick={(e) => go(paths.party(), e)}>
+            <Icon name="users" className="h-[18px] w-[18px]" />
+          </button>
         )}
+        <button className={iconBtn(route.view === "search")} title="Search" aria-label="Search" onClick={(e) => go(paths.search(), e)}>
+          <Icon name="search" className="h-[18px] w-[18px]" />
+        </button>
         <div ref={menuRef} className="relative">
           <button
             className="ml-2 flex h-9 w-9 items-center justify-center overflow-hidden rounded-full bg-wii-deep font-display text-meta font-bold text-white transition-opacity hover:opacity-85"

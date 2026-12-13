@@ -15,7 +15,7 @@ import { useSyncExternalStore } from "react";
 import type { EpisodeCard } from "@hokago/contract/browse";
 import type { DownloadArtifactManifest, DownloadInfo } from "@hokago/contract/downloads";
 import { api, storeDeviceId } from "./api-client";
-import { fetchMediaItemDetail, keepDetailOffline, pruneDetailSnapshots, type MediaItemDetail } from "./browse-api";
+import { fetchMediaItemDetail, keepDetailOffline, pruneDetailSnapshots, savedArtwork, type MediaItemDetail } from "./browse-api";
 import { BROWSER_DEVICE_PROFILE } from "./device-profile";
 import { burnInTrack, loadTrackPrefs, matchAudioPref, saveAudioPref } from "./track-prefs";
 import type { AudioTrackInfo } from "@hokago/contract/media-files";
@@ -616,7 +616,7 @@ export async function removeDownload(downloadId: string): Promise<void> {
 function pruneOfflineExtras(): void {
   const kept = [...offlineEntries(), ...pendingDownloads()];
   pruneDetailSnapshots(new Set(kept.flatMap((e) => [e.mediaItemId, ...(e.seriesId ? [e.seriesId] : [])])));
-  void pruneArtwork(new Set(kept.flatMap(artworkOf)));
+  void pruneArtwork(new Set([...kept.flatMap(artworkOf), ...savedArtwork()]));
 }
 
 /** Everything in this browser, plus the given server rows (this device's). */

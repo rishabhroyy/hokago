@@ -12,6 +12,7 @@ import { Icon } from "../ui/icons";
 import { cardToTile } from "../ui/tile-mapping";
 import { useWiiSound } from "../ui/useWiiSound";
 import { useStaggerEntrance } from "../ui/effects";
+import { useOnline } from "../useConnectivity";
 
 // Last shelf seen per library: tab switches and Back render instantly, then refresh.
 const libCache = new Map<string, { library: LibrarySummary | null; items: MediaCard[] }>();
@@ -19,7 +20,9 @@ const libCache = new Map<string, { library: LibrarySummary | null; items: MediaC
 export function LibraryView({ libraryId }: { libraryId: string }) {
   const { navigate } = useRouter();
   const s = useWiiSound();
-  const warm = libCache.get(libraryId);
+  // Offline the shelf is just what's downloaded (fetchLibraryItems) — no warm online copy.
+  const online = useOnline();
+  const warm = online ? libCache.get(libraryId) : undefined;
   const [library, setLibrary] = useState<LibrarySummary | null>(warm?.library ?? null);
   const [items, setItems] = useState<MediaCard[]>(warm?.items ?? []);
   const [loaded, setLoaded] = useState(warm != null);
@@ -39,12 +42,12 @@ export function LibraryView({ libraryId }: { libraryId: string }) {
         // keeps the server's sortTitle order. Stable sort = each group's
         // internal order is untouched.
         const sorted = list.sort((a, b) => Number(b.isDownloaded) - Number(a.isDownloaded));
-        libCache.set(libraryId, { library: libCache.get(libraryId)?.library ?? null, items: sorted });
+        if (online) libCache.set(libraryId, { library: libCache.get(libraryId)?.library ?? null, items: sorted });
         setItems(sorted);
         setLoaded(true);
       })
       .catch(() => setLoaded(true));
-  }, [libraryId]);
+  }, [libraryId, online]);
 
   const openDetail = (item: TileItem) => navigate(paths.detail(item.id));
   const prefetch = (item: TileItem) => prefetchMediaItemDetail(item.id);

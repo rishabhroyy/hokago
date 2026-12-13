@@ -83,6 +83,8 @@ export const AudioTrackInfo = z.object({ streamIndex: z.number().int(), lang: z.
 export type AudioTrackInfo = z.infer<typeof AudioTrackInfo>;
 
 export const MediaItemDetail = MediaCard.extend({
+  /** Optional only so detail snapshots saved before it existed still parse. */
+  libraryId: z.string().optional(),
   overview: z.string().nullable(),
   originalTitle: z.string().nullable(),
   /** 0–10 normalized aggregate from the matched provider (TVmaze average, AniList averageScore/10, Jikan score). */

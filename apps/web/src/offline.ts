@@ -20,6 +20,8 @@ export interface OfflineSubtitle {
   /** Server format tag: ASS / SSA / SRT / VTT / TX3G (TX3G sidecars are SRT text). */
   format: string;
   lang: string | null;
+  /** Track title ("Full Subtitles [MTBB]"); absent on downloads saved before it was kept. */
+  title?: string | null;
 }
 
 export interface OfflineEntry {

@@ -69,6 +69,7 @@ export const DownloadArtifactManifest = z.object({
       filename: z.string(),
       format: z.string(),
       lang: z.string().nullable(),
+      title: z.string().nullable().optional(),
     }),
   ),
   fonts: z.array(z.object({ hash: z.string(), filename: z.string(), url: z.string() })),

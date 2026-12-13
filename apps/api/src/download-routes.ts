@@ -286,12 +286,22 @@ export async function registerDownloadRoutes(app: ZodFastifyInstance): Promise<v
       }
       const manifest = readManifest(req.params.id);
       if (!manifest) return reply.code(404).send({ error: "artifact missing" });
+      // Track titles ("Full Subtitles", "Signs & Songs") so the offline caption menu can tell tracks apart.
+      const titles = new Map(
+        (
+          await db.subtitleTrack.findMany({
+            where: { id: { in: manifest.subtitles.map((s) => s.trackId) } },
+            select: { id: true, title: true },
+          })
+        ).map((t) => [t.id, t.title]),
+      );
       return {
         media: manifest.media
           ? { ...manifest.media, url: `/downloads/${req.params.id}/artifact/media` }
           : null,
         subtitles: manifest.subtitles.map((s) => ({
           ...s,
+          title: titles.get(s.trackId) ?? null,
           url: `/downloads/${req.params.id}/artifact/subtitles/${s.trackId}`,
         })),
         fonts: manifest.fonts.map((f) => ({

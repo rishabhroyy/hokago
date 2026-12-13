@@ -770,7 +770,7 @@ export function WatchPage({ mediaFileId }: { mediaFileId: string }) {
       const subs: SubtitleTrackInfo[] = local.subtitles.map((t) => ({
         id: t.trackId,
         lang: t.lang,
-        title: null,
+        title: t.title ?? null,
         format: t.format,
         forced: false,
         sdh: false,

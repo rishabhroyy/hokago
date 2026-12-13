@@ -457,10 +457,6 @@ async function subtitleRelativeIndex(mediaFileId: string, absoluteStreamIndex: n
   return preceding;
 }
 
-/** Font bytes live at <configDir>/fonts/<hash><ext> — content-addressed, never a URL. */
-function resolveFontStorePath(hash: string, ext: string): string {
-  return path.join(configDir(), "fonts", `${hash}${ext}`);
-}
 
 /**
  * Runs ffmpeg to completion, rejecting with the stderr tail on failure.
@@ -642,7 +638,8 @@ async function processDownload(job: Job<DownloadJobData>): Promise<void> {
       await mkdir(fontsDir, { recursive: true });
       for (const link of mediaFile.fonts) {
         const ext = FONT_EXT[link.font.format] ?? "ttf";
-        const fontPath = resolveFontStorePath(link.font.hash, ext);
+        // Font.path is where the font store wrote it (<configDir>/fonts/<hash>.<ext>).
+        const fontPath = link.font.path;
         if (!existsSync(fontPath)) continue;
         const filename = `${link.font.hash}.${ext}`;
         await copyFile(fontPath, path.join(fontsDir, filename));

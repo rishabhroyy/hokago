@@ -66,6 +66,8 @@ export interface DownloadActivity {
   queued?: boolean;
   /** While building: the server's prep progress 0-100, when it knows. */
   prepPct?: number | null;
+  /** Ready on the server, waiting for one of the two transfer slots. */
+  upNext?: boolean;
 }
 
 let activity: Record<string, DownloadActivity> = {};
@@ -357,11 +359,28 @@ export async function downloadItem(
 }
 
 /** Everything in `items` not already saved or on its way — one after another, so the server queue stays fair. */
-export async function downloadMany(item: MediaItemDetail, eps: EpisodeCard[], profileId: string | null): Promise<string | null> {
+/** Episodes with a file that aren't already saved or on their way. */
+export function notYetDownloaded(eps: EpisodeCard[]): EpisodeCard[] {
   const busy = new Set([...offlineEntries().map((e) => e.mediaFileId), ...pendingDownloads().map((m) => m.mediaFileId)]);
-  for (const ep of eps) {
-    if (!ep.mediaFileId || busy.has(ep.mediaFileId)) continue;
-    const res = await downloadItem(item, ep, profileId);
+  return eps.filter((ep) => ep.mediaFileId && !busy.has(ep.mediaFileId));
+}
+
+/**
+ * Download several episodes at one quality. `audioStreamIndex` is a track of
+ * the FIRST episode: picking it saves it as the audio preference, and every
+ * later episode matches that by language (stream numbers differ across files).
+ */
+export async function downloadMany(
+  item: MediaItemDetail,
+  eps: EpisodeCard[],
+  profileId: string | null,
+  quality?: DownloadQuality,
+  audioStreamIndex?: number,
+): Promise<string | null> {
+  let audio = audioStreamIndex;
+  for (const ep of notYetDownloaded(eps)) {
+    const res = await downloadItem(item, ep, profileId, quality, audio);
+    audio = undefined;
     if ("error" in res) return res.error;
   }
   return null;
@@ -374,6 +393,35 @@ const POLL_TIMEOUT_MS = 60 * 60 * 1000;
 // Each runJob owns a fresh token: pause/cancel delete it, and a resume sets a
 // new one, so a stale run (still awaiting) can tell it's no longer current.
 const running = new Map<string, symbol>();
+
+// Transfers to this device run two at a time: a whole show queued at once
+// otherwise splits the bandwidth 24 ways and nothing finishes for ages. The
+// server keeps preparing the rest meanwhile. A slot is freed when its save
+// ends, pauses or is cancelled (freeSlot).
+const MAX_TRANSFERS = 2;
+let transfers = 0;
+const slotWaiters: (() => void)[] = [];
+const slotHolders = new Map<string, () => void>();
+function takeSlot(id: string): Promise<void> {
+  const hold = () => {
+    let held = true;
+    slotHolders.set(id, () => {
+      if (!held) return;
+      held = false;
+      slotHolders.delete(id);
+      const next = slotWaiters.shift();
+      if (next) next();
+      else transfers--;
+    });
+  };
+  if (transfers < MAX_TRANSFERS) {
+    transfers++;
+    hold();
+    return Promise.resolve();
+  }
+  return new Promise((resolve) => slotWaiters.push(() => (hold(), resolve())));
+}
+const freeSlot = (id: string) => slotHolders.get(id)?.();
 
 async function waitReady(
   id: string,
@@ -471,6 +519,9 @@ async function runJob(meta: EntryMeta): Promise<void> {
 
   // Cancelled while we awaited the manifest/quota check: don't recreate files.
   if (!alive()) return;
+  if (transfers >= MAX_TRANSFERS) patchActivity(id, { upNext: true });
+  await takeSlot(id);
+  if (!alive()) return freeSlot(id);
   setActivity(id, { ...base, phase: "saving", received: had, total: expected ?? 0 });
   const rate = rateTracker();
   saveFiles(id, plan.specs, (e) => {
@@ -480,6 +531,7 @@ async function runJob(meta: EntryMeta): Promise<void> {
       patchActivity(id, { received: e.received, total: e.total, bytesPerSec: rate(e.received, performance.now()) });
       return;
     }
+    freeSlot(id);
     running.delete(id);
     if (e.type === "error") {
       if (e.kind === "quota" || e.kind === "gone") setPending(id, null);
@@ -516,6 +568,7 @@ export async function pauseDownload(downloadId: string): Promise<void> {
   const a = activity[downloadId];
   const rec = { received: a?.received ?? 0, total: a?.total ?? 0 };
   running.delete(downloadId);
+  freeSlot(downloadId);
   setPaused(downloadId, rec);
   setActivity(downloadId, {
     downloadId,
@@ -590,6 +643,7 @@ async function deleteServerRow(id: string): Promise<void> {
 /** Stop an in-flight download: partial files deleted, server row dropped. */
 export async function cancelDownload(downloadId: string): Promise<void> {
   running.delete(downloadId);
+  freeSlot(downloadId);
   setPaused(downloadId, null);
   setPending(downloadId, null);
   setActivity(downloadId, null);

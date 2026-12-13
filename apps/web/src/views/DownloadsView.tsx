@@ -183,6 +183,7 @@ function WatchedBar({ p }: { p?: { pct: number; watched: boolean } }) {
 function caption(r: Row, a: DownloadActivity | undefined): { text: string; tone: "muted" | "bad" } {
   const q = r.info.quality ? `${r.info.quality} · ` : "";
   if (a?.phase === "building") {
+    if (a.upNext) return { text: `${q}Ready · downloads after the ones in progress`, tone: "muted" };
     if (a.queued) return { text: `${q}Waiting for the server…`, tone: "muted" };
     return { text: `${q}Preparing on the server${a.prepPct != null ? ` · ${a.prepPct}%` : "…"}`, tone: "muted" };
   }

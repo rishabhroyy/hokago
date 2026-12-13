@@ -6,7 +6,7 @@ import { useProfileId, useIsAdmin } from "../profile";
 import { adminApi } from "../admin-api";
 import { paths, useRouter } from "../router";
 import { canDownload, useDownloadedIds } from "../downloads";
-import { EpisodeDownloadButton, SeasonDownloadButton, TitleDownloadButton } from "../ui/DownloadButtons";
+import { EpisodeDownloadButton, SeasonDownloadButton, SeriesDownloadButton, TitleDownloadButton } from "../ui/DownloadButtons";
 import { useOnline } from "../useConnectivity";
 import { Icon } from "../ui/icons";
 import { HUE_CLASS, hueFor, iconFor, type TileItem } from "../ui/Tile";
@@ -486,6 +486,7 @@ export function DetailView({ itemId }: { itemId: string }) {
                     {canDownload() && item.kind === "MOVIE" && (online || downloaded.has(item.id)) && (
                       <TitleDownloadButton item={item} profileId={profileId} />
                     )}
+                    {canDownload() && item.kind === "SERIES" && online && <SeriesDownloadButton item={item} profileId={profileId} />}
                   </>
                 )}
               </div>

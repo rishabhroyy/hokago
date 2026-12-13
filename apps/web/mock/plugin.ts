@@ -74,11 +74,7 @@ const routes: [method: string, re: RegExp, handler: Handler][] = [
   ["GET", /^\/continue-watching$/, () => fx.continueWatching],
   ["GET", /^\/libraries$/, () => fx.libraries],
   ["GET", /^\/libraries\/([^/]+)\/items$/, (m) => fx.libraryItems[m[1]] ?? []],
-  ["GET", /^\/media-items\/([^/]+)$/, (m) => {
-    const d = fx.detail(m[1]);
-    const libraryId = Object.keys(fx.libraryItems).find((id) => fx.libraryItems[id]!.some((i) => i.id === m[1]));
-    return d && { ...d, libraryId };
-  }],
+  ["GET", /^\/media-items\/([^/]+)$/, (m) => fx.detail(m[1])],
   ["GET", /^\/media-items\/([^/]+)\/files$/, (m) => fx.files.map((f) => ({ ...f, mediaFileId: fx.detail(m[1])?.mediaFileId ?? `file-${m[1]}` }))],
   ["GET", /^\/watch-history$/, () => []],
   ["POST", /^\/watch-state\//, () => ({ ok: true })],

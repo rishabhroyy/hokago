@@ -6,6 +6,7 @@ import {
   downloadItem,
   downloadMany,
   fetchDownloadOptions,
+  notYetDownloaded,
   removeDownload,
   retryDownload,
   useDownloadActivity,
@@ -16,7 +17,6 @@ import {
   resumeDownload,
   type DownloadQuality,
   type DownloadState,
-  downloadQualityPref,
   type DownloadOptions,
 } from "../downloads";
 import { audioTrackLabel } from "../language-names";
@@ -128,6 +128,36 @@ function startItems(
         })),
   );
 }
+/**
+ * Quality (× audio) menu for a batch of episodes, built from the first one
+ * still to download. Null when there's nothing to choose — the batch just starts.
+ */
+async function batchStart(
+  item: MediaItemDetail,
+  eps: EpisodeCard[],
+  profileId: string | null,
+  onError: (err: string) => void,
+): Promise<ContextMenuItem[] | null> {
+  const todo = notYetDownloaded(eps);
+  if (todo.length === 0) return null;
+  const go = (q: DownloadQuality | undefined, a: number | undefined) =>
+    void downloadMany(item, todo, profileId, q, a).then((err) => err && onError(err));
+  const options = await fetchDownloadOptions(todo[0]!.id, todo[0]!.mediaFileId!).catch(() => null);
+  if (!options || (options.qualities.length <= 1 && options.audioTracks.length <= 1)) {
+    go(options?.qualities[0], undefined);
+    return null;
+  }
+  return startItems(options, options.qualities, go);
+}
+
+/** How far along a set of episodes is: saved, on its way, total. */
+function batchProgress(eps: EpisodeCard[]) {
+  const files = eps.map((e) => e.mediaFileId).filter((f): f is string => !!f);
+  const saved = new Set(offlineEntries().map((e) => e.mediaFileId));
+  const pending = new Set(pendingDownloads().map((m) => m.mediaFileId));
+  return { total: files.length, done: files.filter((f) => saved.has(f)).length, inFlight: files.filter((f) => pending.has(f)).length };
+}
+
 const at = (e: MouseEvent<HTMLElement>) => {
   const r = e.currentTarget.getBoundingClientRect();
   return { x: r.left, y: r.bottom + 8 };
@@ -191,14 +221,11 @@ export function EpisodeDownloadButton({ item, ep, profileId }: { item: MediaItem
     e.stopPropagation();
     s.select();
     if (state.status === "none") {
-      // Several audio tracks (dub + original): ask which one. Quality stays the remembered pick.
+      // Quality (and, with several tracks, audio) — nothing to ask when there's one choice.
       const pos = at(e);
       const options = await fetchDownloadOptions(ep.id, ep.mediaFileId!).catch(() => null);
-      const pref = downloadQualityPref();
-      const q = options && pref && options.qualities.includes(pref) ? pref : options?.qualities[0];
-      // "original" is the file as-is, every track included — nothing to choose.
-      if (!options || !q || q === "original" || options.audioTracks.length <= 1) return void downloadItem(item, ep, profileId);
-      return setMenu({ ...pos, items: startItems(options, [q], (qq, a) => void downloadItem(item, ep, profileId, qq, a)) });
+      if (!options || (options.qualities.length <= 1 && options.audioTracks.length <= 1)) return void downloadItem(item, ep, profileId);
+      return setMenu({ ...pos, items: startItems(options, options.qualities, (q, a) => void downloadItem(item, ep, profileId, q, a)) });
     }
     setMenu({ ...at(e), items: manageItems(state, navigate, item.id) });
   };
@@ -226,44 +253,99 @@ export function EpisodeDownloadButton({ item, ep, profileId }: { item: MediaItem
   );
 }
 
-/** "Download season" beside a season heading — then how far along the season is. */
+/** "Download season" beside a season heading — pick quality/audio, then how far along the season is. */
 export function SeasonDownloadButton({ item, eps, profileId }: { item: MediaItemDetail; eps: EpisodeCard[]; profileId: string | null }) {
   const s = useWiiSound();
   const { navigate } = useRouter();
   useDownloadActivity();
   useLibraryVersion();
+  const [menu, setMenu] = useState<Menu>(null);
   const [error, setError] = useState<string | null>(null);
-  const files = eps.map((e) => e.mediaFileId).filter((f): f is string => !!f);
-  if (files.length === 0) return null;
-  const saved = new Set(offlineEntries().map((e) => e.mediaFileId));
-  const pending = new Set(pendingDownloads().map((m) => m.mediaFileId));
-  const done = files.filter((f) => saved.has(f)).length;
-  const inFlight = files.filter((f) => pending.has(f)).length;
+  const { total, done, inFlight } = batchProgress(eps);
+  if (total === 0) return null;
 
   const label =
-    done === files.length
+    done === total
       ? "Season downloaded"
       : inFlight > 0
-        ? `Downloading ${done} of ${files.length}`
+        ? `Downloading ${done} of ${total}`
         : done > 0
-          ? `Download the other ${files.length - done}`
+          ? `Download the other ${total - done}`
           : "Download season";
-  const all = done === files.length || inFlight > 0;
+  const all = done === total || inFlight > 0;
   return (
     <span className="ml-auto flex items-center gap-2">
       {error && <span className="text-small font-semibold text-accent">{error}</span>}
       <button
-        className={`flex items-center gap-2 rounded-full px-3 py-1.5 text-small font-semibold transition-colors hover:bg-wii/10 ${done === files.length ? "text-wii-deep" : "text-ink-3 hover:text-wii-deep"}`}
-        onClick={() => {
+        className={`flex items-center gap-2 rounded-full px-3 py-1.5 text-small font-semibold transition-colors hover:bg-wii/10 ${done === total ? "text-wii-deep" : "text-ink-3 hover:text-wii-deep"}`}
+        onClick={async (e) => {
           s.select();
           if (all) return navigate(paths.downloads(item.id));
           setError(null);
-          void downloadMany(item, eps, profileId).then((err) => setError(err));
+          const pos = at(e);
+          const items = await batchStart(item, eps, profileId, setError);
+          if (items) setMenu({ ...pos, items });
         }}
       >
-        <Icon name={done === files.length ? "check" : "download"} className="h-4 w-4" />
+        <Icon name={done === total ? "check" : "download"} className="h-4 w-4" />
         {label}
       </button>
+      {menu && <ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={() => setMenu(null)} />}
     </span>
+  );
+}
+
+/**
+ * Show-page download pill (beside Play): the whole show or just what's
+ * unwatched, then quality/audio. Fills in as episodes land; once everything
+ * is saved or on its way it opens the show's downloads.
+ */
+export function SeriesDownloadButton({ item, profileId }: { item: MediaItemDetail; profileId: string | null }) {
+  const s = useWiiSound();
+  const { navigate } = useRouter();
+  useDownloadActivity();
+  useLibraryVersion();
+  const [menu, setMenu] = useState<Menu>(null);
+  const [error, setError] = useState<string | null>(null);
+  const eps = item.episodes.filter((e) => e.mediaFileId);
+  const { total, done, inFlight } = batchProgress(eps);
+  if (total === 0) return null;
+  const unwatched = eps.filter((e) => !e.watched);
+
+  const label = done === total ? "Downloaded" : inFlight > 0 ? `Downloading ${done}/${total}` : done > 0 ? `${done}/${total} downloaded` : "Download";
+  const pick = async (pos: { x: number; y: number }, set: EpisodeCard[]) => {
+    const items = await batchStart(item, set, profileId, setError);
+    if (items) setMenu({ ...pos, items });
+  };
+  const onClick = (e: MouseEvent<HTMLButtonElement>) => {
+    s.select();
+    setError(null);
+    const pos = at(e);
+    if (notYetDownloaded(eps).length === 0) return navigate(paths.downloads(item.id));
+    const scopes: ContextMenuItem[] = [
+      { label: `All episodes · ${total}`, icon: "download", onClick: () => void pick(pos, eps) },
+      ...(unwatched.length > 0 && unwatched.length < total
+        ? [{ label: `Unwatched · ${unwatched.length}`, icon: "download" as const, onClick: () => void pick(pos, unwatched) }]
+        : []),
+      ...(done > 0 || inFlight > 0 ? [{ label: "See downloads", icon: "download" as const, onClick: () => navigate(paths.downloads(item.id)) }] : []),
+    ];
+    setMenu({ ...pos, items: scopes });
+  };
+
+  const pct = total > 0 && done < total && (done > 0 || inFlight > 0) ? (done / total) * 100 : null;
+  return (
+    <>
+      <button className="btn btn-ghost" onClick={onClick} title={error ?? undefined}>
+        {pct !== null && (
+          <span aria-hidden className="pointer-events-none absolute inset-y-0 left-0 bg-wii/25 transition-[width] duration-500 ease-smooth" style={{ width: `${pct}%` }} />
+        )}
+        <span className={`relative ${done === total ? "text-wii-deep" : ""}`}>
+          <Icon name={done === total ? "check" : "download"} className="h-4 w-4" />
+        </span>
+        <span className="relative tabular-nums">{label}</span>
+      </button>
+      {error && <span className="text-small font-semibold text-accent">{error}</span>}
+      {menu && <ContextMenu x={menu.x} y={menu.y} items={menu.items} onClose={() => setMenu(null)} />}
+    </>
   );
 }

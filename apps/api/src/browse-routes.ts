@@ -262,7 +262,6 @@ export async function registerBrowseRoutes(app: ZodFastifyInstance): Promise<voi
 
     return {
       ...toCard(rest),
-      libraryId: item.libraryId,
       children: children.map(toCard),
       episodes: episodes.map((ep) => {
         const card = toCard(ep);

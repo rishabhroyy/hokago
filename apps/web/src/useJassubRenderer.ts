@@ -33,18 +33,17 @@ const loadDefaultFont = () =>
     .then((b) => new Uint8Array(b))
     .catch(() => ((defaultFont = null), null)));
 
-// Same for the renderer's wasm: offline (Firefox), the worker's own fetch of it
-// fails with a NetworkError and the renderer never starts. The page reads both
-// builds through the SW and hands the worker blob: URLs, which need no network.
-let wasmBlobs: Promise<{ wasmUrl: string; modernWasmUrl: string } | null> | null = null;
-const blobUrl = (url: string) =>
-  fetch(url)
-    .then((r) => (r.ok ? r.blob() : Promise.reject(new Error(String(r.status)))))
-    .then((b) => URL.createObjectURL(new Blob([b], { type: "application/wasm" })));
-const loadWasmBlobs = () =>
-  (wasmBlobs ??= Promise.all([blobUrl(jassubWasmUrl), blobUrl(jassubModernWasmUrl)])
-    .then(([wasmUrl, modernWasmUrl]) => ({ wasmUrl, modernWasmUrl }))
-    .catch(() => ((wasmBlobs = null), null)));
+// Same for the renderer's wasm, but harder: offline, Firefox fails every fetch
+// made from a worker, blob: URLs included. Downloaded playback runs JASSUB in
+// jassub-local-worker, and the page posts it the wasm bytes it read through the SW.
+import jassubLocalWorkerUrl from "./jassub-local-worker.ts?worker&url";
+let wasmBytes: Promise<Record<string, ArrayBuffer> | null> | null = null;
+const bytesOf = (url: string) =>
+  fetch(url).then((r) => (r.ok ? r.arrayBuffer() : Promise.reject(new Error(String(r.status)))));
+const loadWasmBytes = () =>
+  (wasmBytes ??= Promise.all([bytesOf(jassubWasmUrl), bytesOf(jassubModernWasmUrl)])
+    .then(([a, b]) => ({ [jassubWasmUrl]: a, [jassubModernWasmUrl]: b }))
+    .catch(() => ((wasmBytes = null), null)));
 
 import type { FontDescriptor, SubtitleTrackInfo } from "@hokago/contract/media-files";
 
@@ -94,14 +93,14 @@ export function useJassubRenderer({
     const create = (
       source: { subUrl: string } | { subContent: string; fonts: Uint8Array[] },
       fallbackFont?: Uint8Array | null,
-      wasm?: { wasmUrl: string; modernWasmUrl: string } | null,
+      wasm?: Record<string, ArrayBuffer> | null,
     ) => {
       instance = new JASSUB({
         video: videoEl,
         ...source,
-        workerUrl: jassubWorkerUrl,
-        wasmUrl: wasm?.wasmUrl ?? jassubWasmUrl,
-        modernWasmUrl: wasm?.modernWasmUrl ?? jassubModernWasmUrl,
+        workerUrl: local ? jassubLocalWorkerUrl : jassubWorkerUrl,
+        wasmUrl: jassubWasmUrl,
+        modernWasmUrl: jassubModernWasmUrl,
         // Downloaded playback brings its fonts as bytes; server font URLs would
         // be fetched by the worker, which fails offline.
         availableFonts: local
@@ -113,10 +112,12 @@ export function useJassubRenderer({
         // lockstep by the offset-sync effect below.
         timeOffset: timelineOffsetMs / 1000,
       });
+      // The local worker waits for this before loading its wasm (null: fetch as usual).
+      if (local) (instance as unknown as { _worker: Worker })._worker.postMessage({ hokagoFiles: wasm ?? null });
       watch(instance);
     };
     if (local) {
-      void Promise.all([local.subContent(track.id), local.fonts(), loadDefaultFont(), loadWasmBlobs()]).then(([text, fonts, fallback, wasm]) => {
+      void Promise.all([local.subContent(track.id), local.fonts(), loadDefaultFont(), loadWasmBytes()]).then(([text, fonts, fallback, wasm]) => {
         if (cancelled) return;
         // One line per attempt, so a "subs don't show offline" report says how far it got.
         console.info("[hokago subs] saved track", track.id, {

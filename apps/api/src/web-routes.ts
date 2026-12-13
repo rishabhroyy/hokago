@@ -54,8 +54,12 @@ export async function registerWebRoutes(app: ZodFastifyInstance): Promise<void> 
     reply.header("Cross-Origin-Embedder-Policy", "require-corp");
 
     const target = existsSync(filePath) && statSync(filePath).isFile() ? filePath : path.join(webRoot, "index.html");
+    // @fastify/static's maxAge is in MILLISECONDS — 31_536_000 here was 8.7 hours.
+    // Hashed assets never change: a year, immutable.
+    const asset = rel.startsWith("assets/") && target === filePath;
     return reply.sendFile(path.basename(target), path.dirname(target), {
-      maxAge: rel.startsWith("assets/") ? 31_536_000 : 0,
+      maxAge: asset ? 365 * 24 * 3600 * 1000 : 0,
+      immutable: asset,
     });
   });
 }

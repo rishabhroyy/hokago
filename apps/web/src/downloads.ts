@@ -17,7 +17,7 @@ import type { DownloadArtifactManifest, DownloadInfo } from "@hokago/contract/do
 import { api, storeDeviceId } from "./api-client";
 import { fetchMediaItemDetail, keepDetailOffline, pruneDetailSnapshots, type MediaItemDetail } from "./browse-api";
 import { BROWSER_DEVICE_PROFILE } from "./device-profile";
-import { loadTrackPrefs, matchAudioPref, saveAudioPref } from "./track-prefs";
+import { burnInTrack, loadTrackPrefs, matchAudioPref, saveAudioPref } from "./track-prefs";
 import type { AudioTrackInfo } from "@hokago/contract/media-files";
 import { ensureDeviceRegistered } from "./device";
 import {
@@ -229,6 +229,8 @@ export interface DownloadOptions {
   defaultAudio: number | null;
   /** Text subtitle tracks packaged as sidecars (bitmap ones can't be carried on a browser download). */
   subtitleTrackIds: string[];
+  /** An image (PGS/VobSub) track to burn into a transcoded copy — see burnInTrack. */
+  burnInTrackId: string | null;
 }
 
 /** Which qualities this browser can play for a file, best default first. */
@@ -243,6 +245,7 @@ export async function fetchDownloadOptions(mediaItemId: string, mediaFileId: str
     audioTracks: audio,
     defaultAudio: def?.streamIndex ?? null,
     subtitleTrackIds: file.subtitleTracks.filter((t) => !t.requiresBurnIn).map((t) => t.id),
+    burnInTrackId: burnInTrack(file.subtitleTracks, loadTrackPrefs().subtitle)?.id ?? null,
   };
 }
 
@@ -333,7 +336,9 @@ export async function downloadItem(
     mediaItemId,
     mediaFileId,
     quality: chosen,
-    subtitleTrackIds: options.subtitleTrackIds,
+    // Original is the file as-is: an image track can't be burned into it.
+    subtitleTrackIds:
+      chosen !== "original" && options.burnInTrackId ? [...options.subtitleTrackIds, options.burnInTrackId] : options.subtitleTrackIds,
     audioStreamIndex: audioStreamIndex ?? options.defaultAudio,
     meta: {
       profileId,
@@ -400,7 +405,7 @@ function fileSpecs(downloadId: string, m: DownloadArtifactManifest): { specs: Fi
   const subtitles: OfflineSubtitle[] = m.subtitles.map((s) => {
     const file = `sub-${s.trackId}.${extOf(s.filename, "srt")}`;
     specs.push({ name: file, url: `/downloads/${downloadId}/artifact/subtitles/${s.trackId}`, ranged: false, expectedSize: null });
-    return { trackId: s.trackId, file, format: s.format, lang: s.lang };
+    return { trackId: s.trackId, file, format: s.format, lang: s.lang, title: s.title ?? null };
   });
   const fonts = m.fonts.map((f) => {
     const file = `font-${f.hash}.${extOf(f.filename, "ttf")}`;

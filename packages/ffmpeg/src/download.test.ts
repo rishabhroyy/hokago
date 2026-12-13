@@ -45,3 +45,11 @@ test("maps the chosen audio track (relative among audio streams), first by defau
   assert.deepEqual(map(buildDownloadArgs({ inputPath: "/in.mkv", outputPath: "/o.mp4" })), ["0:v:0", "0:a:0?"]);
   assert.deepEqual(map(buildDownloadArgs({ inputPath: "/in.mkv", outputPath: "/o.mp4", audioRelIndex: 1 })), ["0:v:0", "0:a:1?"]);
 });
+
+test("bitmap burn-in overlays the subtitle stream by its subtitle-relative index, nvenc 10-bit path included", () => {
+  const args = buildDownloadArgs({ ...base, sourceVideoCodec: "hevc", bitDepth: 10, subtitleBurnIn: { streamIndex: 1, bitmap: true } });
+  const graph = args[args.indexOf("-filter_complex") + 1]!;
+  assert.match(graph, /\[0:s:1\]overlay\[vout\]$/);
+  assert.equal(args[args.indexOf("hevc_cuvid") - 1], "-c:v");
+  assert.equal(encoder(args), "h264_nvenc");
+});

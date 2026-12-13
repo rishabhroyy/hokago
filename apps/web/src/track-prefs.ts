@@ -135,3 +135,21 @@ export function matchSubtitlePref(
   }
   return tracks.find((t) => pref.title && norm(t.title) === norm(pref.title));
 }
+
+/**
+ * Image subtitles (PGS/VobSub) can't ride along as a sidecar, so a transcoded
+ * download burns one in — permanently, so only when it's clearly wanted:
+ * the preferred subtitle is an image track, or there's no preference and the
+ * file has no text subtitles at all. Subs turned off → never.
+ */
+export function burnInTrack(tracks: SubtitleTrackInfo[], pref: SubtitlePref | null | undefined): SubtitleTrackInfo | undefined {
+  if (pref === null) return undefined;
+  const images = tracks.filter((t) => t.requiresBurnIn);
+  if (images.length === 0) return undefined;
+  if (pref) {
+    const preferred = matchSubtitlePref(tracks, pref);
+    return preferred?.requiresBurnIn ? preferred : undefined;
+  }
+  if (tracks.some((t) => !t.requiresBurnIn)) return undefined;
+  return images.find((t) => !t.forced) ?? images[0];
+}

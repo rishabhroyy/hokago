@@ -553,6 +553,9 @@ async function processDownload(job: Job<DownloadJobData>): Promise<void> {
         .map((id) => mediaFile.subtitleTracks.find((t) => t.id === id))
         .find((t): t is NonNullable<typeof t> => !!t?.requiresBurnIn);
       const outputPath = path.join(tmpDir, "media.mp4");
+      // An external image-sub file (no stream in this container) can't be overlaid here.
+      const burnRelIndex =
+        burnTrack?.streamIndex != null ? await subtitleRelativeIndex(mediaFile.id, burnTrack.streamIndex) : null;
       const videoStream = await db.mediaStream.findFirst({
         where: { mediaFileId: mediaFile.id, type: "VIDEO" },
         orderBy: { streamIndex: "asc" },
@@ -571,9 +574,8 @@ async function processDownload(job: Job<DownloadJobData>): Promise<void> {
           outputPath,
           maxHeight: download.targetHeight ?? undefined,
           maxVideoBitrateKbps: download.targetBitrateKbps ?? undefined,
-          subtitleBurnIn: burnTrack
-            ? { streamIndex: burnTrack.streamIndex ?? 0, bitmap: true }
-            : undefined,
+          // ffmpeg's [0:s:N] counts subtitle streams only — not the absolute index.
+          subtitleBurnIn: burnRelIndex !== null ? { streamIndex: burnRelIndex, bitmap: true } : undefined,
           hwaccel: hw,
           videoCodec: pickVideoEncoder(["h264"], hw),
           audioRelIndex,

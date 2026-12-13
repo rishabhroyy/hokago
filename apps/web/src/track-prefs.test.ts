@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { AudioTrackInfo, SubtitleTrackInfo } from "@hokago/contract/media-files";
 import { languageKey, trackLanguage } from "./language-names";
-import { matchAudioPref, matchSubtitlePref } from "./track-prefs";
+import { burnInTrack, matchAudioPref, matchSubtitlePref } from "./track-prefs";
 
 const a = (streamIndex: number, lang: string | null, title: string | null = null, isDefault = false): AudioTrackInfo => ({ streamIndex, codec: "aac", lang, title, isDefault });
 const s = (id: string, lang: string | null, title: string | null = null, forced = false): SubtitleTrackInfo =>
@@ -37,4 +37,19 @@ test("subtitle pref matches by normalized language and prefers full subs over fo
   const pref = { id: "other-file-track", lang: "en", title: null };
   assert.equal(matchSubtitlePref([s("x", "eng", "Signs", true), s("y", "eng", "Full")], pref)?.id, "y");
   assert.equal(matchSubtitlePref([s("x", "spa"), s("y", null, "English")], pref)?.id, "y");
+});
+
+test("burnInTrack: image subs are burned only when clearly wanted", () => {
+  const pgs = (id: string, lang: string, forced = false) => ({ ...s(id, lang, null, forced), format: "PGS", requiresBurnIn: true }) as SubtitleTrackInfo;
+  const imageOnly = [pgs("signs", "eng", true), pgs("full", "eng")];
+  // No preference, no text subs: the main (non-forced) image track.
+  assert.equal(burnInTrack(imageOnly, undefined)?.id, "full");
+  // Subs off: never.
+  assert.equal(burnInTrack(imageOnly, null), undefined);
+  // Text subs exist and no preference: they ride along as sidecars, nothing burned.
+  assert.equal(burnInTrack([s("txt", "eng"), pgs("full", "eng")], undefined), undefined);
+  // Preferred language only exists as an image track: burn it.
+  assert.equal(burnInTrack([s("txt", "spa"), pgs("full", "eng")], { id: "x", lang: "en", title: null })?.id, "full");
+  // Preferred language isn't in the file: don't burn some other language in.
+  assert.equal(burnInTrack([pgs("full", "jpn")], { id: "x", lang: "en", title: null }), undefined);
 });

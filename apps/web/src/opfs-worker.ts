@@ -284,7 +284,19 @@ ctx.onmessage = (e) => {
       if (prev && !prev.controller.signal.aborted) return; // already running — progress keeps flowing
       const controller = new AbortController();
       // A just-paused job may still hold the file handle: start after it lets go.
-      const done = (prev ? prev.done.catch(() => {}) : Promise.resolve()).then(() => runSave(msg.downloadId, msg.files, controller)).finally(() => {
+      // Every tab has its own worker: a cross-tab lock per download keeps two
+      // tabs (or a reload's new page while the old one lets go) from writing
+      // the same files — the second waits, then resumes from what's on disk.
+      const locked = (): Promise<void> =>
+        navigator.locks
+          .request(`hokago-download:${msg.downloadId}`, { signal: controller.signal }, () => runSave(msg.downloadId, msg.files, controller))
+          .then(
+            () => {},
+            (err: unknown) => {
+              if (!controller.signal.aborted) throw err;
+            },
+          );
+      const done = (prev ? prev.done.catch(() => {}) : Promise.resolve()).then(locked).finally(() => {
         if (jobs.get(msg.downloadId)?.controller === controller) jobs.delete(msg.downloadId);
       });
       jobs.set(msg.downloadId, { controller, done });

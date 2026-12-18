@@ -384,7 +384,8 @@ export function AcquireSection({ toast }: { toast: (msg: string, err?: boolean) 
             className="h-11 w-[100px] rounded-full border-[1.5px] border-line bg-card px-4 font-mono text-kicker font-bold uppercase tracking-[0.08em] text-ink outline-none transition-shadow duration-200 ease-smooth placeholder:font-medium placeholder:tracking-[0.08em] placeholder:text-ink-3 focus:border-wii focus:shadow-[0_0_0_3.5px_rgba(79,184,224,0.28)]"
             value={season}
             onChange={(e) => setSeason(e.target.value)}
-            placeholder={existing?.seasons.length ? String(Math.max(...existing.seasons.map((s) => s.season)) + 1) : "1"}
+            // "e.g." so a suggestion never reads as a value already set (it isn't sent).
+            placeholder={`e.g. ${existing?.seasons.length ? Math.max(...existing.seasons.map((s) => s.season)) + 1 : 1}`}
             title="Set this when a sequel/cour has its own AniList title (e.g. K-On!!) so it files as a season of the existing show instead of a new one"
           />
         </label>

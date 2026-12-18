@@ -728,3 +728,31 @@ test("adoptCanonicalSeries re-checks the library under the canonical name before
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("processAcquireImport files a release-named sequel under the existing show at the admin's explicit season", async () => {
+  const payload = Buffer.from("after story bytes");
+  const { baseUrl, server } = await startServer((req, res) => {
+    res.writeHead(200, { "content-length": String(payload.length) });
+    res.end(payload);
+  });
+  const root = await mkdtemp(path.join(tmpdir(), "acquire-import-test-"));
+  const release = "[UDF] Clannad After Story 2008 (1080p Bluray Opus 2.0 x265) v2";
+  try {
+    await processAcquireImport(
+      fakeJob({ providerId: "ext1", downloadId: "dl-season", baseUrl, libraryId: "lib-1", query: release, title: release, season: 2 }),
+      {
+        db: {
+          library: { findUnique: async () => ({ rootPath: root }) },
+          mediaItem: { findMany: async () => [{ id: "series-1", title: "Clannad", originalTitle: null, year: 2007 }] },
+        },
+        enqueueScan: async () => {},
+        scanSettleMs: 0,
+      },
+    );
+    const finalDir = seasonTargetDir(root, "Clannad", 2007, "Season 2");
+    assert.equal((await readdir(finalDir)).length, 1, "the explicit season decides the folder, under the existing show");
+  } finally {
+    await rm(root, { recursive: true, force: true });
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});

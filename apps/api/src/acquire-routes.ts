@@ -533,6 +533,7 @@ export async function registerAcquireRoutes(app: ZodFastifyInstance): Promise<vo
       title: info.title ?? body.title,
       episodeRange: info.episodeRange ?? body.episodeRange,
       dub: body.dub,
+      season: body.season,
       // Request-level picked title, preserved apart from the per-item value
       // above: series identity prefers this (user intent + library
       // canonical) over provider per-item text (which can be episode-level
@@ -602,18 +603,20 @@ export async function registerAcquireRoutes(app: ZodFastifyInstance): Promise<vo
             req.body.libraryId,
             match.title,
             match.year,
-            parsed.season,
+            req.body.season ?? parsed.season,
             req.body.episodeRange,
           );
           if (!dedup.ok) return reply.code(409).send({ error: dedup.reason });
         }
       }
+      // The season is hokago's filing concern, not the provider's.
+      const { season: _season, ...forward } = req.body;
       return relayProxy(
         reply,
         req.params.providerId,
         "POST",
         "/downloads",
-        req.body,
+        forward,
         AcquireDownloadInfo,
         (parsed) => enqueueAcquireImport(req.params.providerId, parsed as z.infer<typeof AcquireDownloadInfo>, req.body),
         60_000,

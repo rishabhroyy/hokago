@@ -253,8 +253,13 @@ export function AcquireSection({ toast }: { toast: (msg: string, err?: boolean) 
     // Season is a separate box so it survives picking a search result (which
     // resets the query to the raw AniList title) — appended onto the query
     // ani-cli/parseAnicliQuery already understands, e.g. "Frieren S2".
-    const finalQuery = season.trim() ? `${query.trim()} Season ${season.trim()}` : query.trim();
+    // Other providers search for a release name, which " Season N" breaks:
+    // the season goes alongside, for hokago's own dedup and filing.
+    const anicli = activeProvider === BUILTIN_PROVIDER.id;
+    const seasonNum = season.trim() ? Number(season.trim()) : null;
+    const finalQuery = anicli && seasonNum != null ? `${query.trim()} Season ${seasonNum}` : query.trim();
     const body: Record<string, unknown> = { libraryId: lib, query: finalQuery };
+    if (!anicli && seasonNum != null && Number.isInteger(seasonNum)) body.season = seasonNum;
     if (picked) body.title = picked;
     if (range.trim()) body.episodeRange = range.trim();
     if (dub) body.dub = true;

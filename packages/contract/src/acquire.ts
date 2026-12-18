@@ -31,6 +31,12 @@ export const AcquireDownloadBody = z.object({
   /** "1-12" | "5" | undefined = all episodes. Validated server-side. */
   episodeRange: z.string().max(20).optional(),
   dub: z.boolean().optional(),
+  /**
+   * Season to file it under, for providers whose query is a release name
+   * (appending "Season N" would break their search). ani-cli instead takes
+   * it in the query ("Frieren S2"), which it needs to find the right entry.
+   */
+  season: z.number().int().min(0).max(99).optional(),
 });
 export type AcquireDownloadBody = z.infer<typeof AcquireDownloadBody>;
 

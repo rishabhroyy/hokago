@@ -69,6 +69,8 @@ export interface AcquireImportJobData {
   episodeRange?: string;
   /** Carried through for symmetry with AcquireDownloadBody; not used by placement. */
   dub?: boolean;
+  /** The admin's explicit season (AcquireDownloadBody.season): outranks any season parsed from titles. */
+  season?: number;
   /**
    * Request-level picked title (body.title: the clean search-result choice),
    * preserved separately from `title` (the provider's per-item resolved

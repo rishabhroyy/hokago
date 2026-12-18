@@ -301,7 +301,11 @@ export async function processAcquireImport(job: Job<AcquireImportJobData>, deps:
   // Season lives only in the folder: prefer the provider's own signal, fall
   // back to the request's ("Season 1 BD 1080p" hid it pre-clean; a provider
   // title with no season at all still lands in the requested season).
-  const effectiveSub = parsed.sub ?? requestParsed?.sub ?? queryParsed.sub;
+  // An explicit season from the admin wins over all of them.
+  const effectiveSub =
+    job.data.season != null
+      ? job.data.season === 0 ? "Specials" : `Season ${job.data.season}`
+      : (parsed.sub ?? requestParsed?.sub ?? queryParsed.sub);
   // Reuse the on-disk spelling when the library already has a directory for
   // this show: sanitizeFolder is lossy, so a derived folder need not equal
   // the real one ("Frieren Beyond Journeys End" vs "Frieren Beyond Journey's

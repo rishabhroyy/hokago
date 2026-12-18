@@ -85,6 +85,8 @@ import {
   MetadataMatchPinParams,
   MetadataMatchPinBody,
   MetadataMatchPinResponse,
+  MediaItemTitleBody,
+  MediaItemTitleResponse,
   MetadataMatchDeleteParams,
   MetadataMatchDeleteBody,
   MetadataMatchDeleteResponse,
@@ -1225,6 +1227,16 @@ export function buildOpenApiDocument(): OpenAPIObject {
     responses: {
       200: { description: "Candidates across all providers", ...json(MetadataSearchResponse) },
       401: { description: "Unauthorized", ...json(MetadataErrorResponse) },
+    },
+  });
+  registry.registerPath({
+    method: "patch",
+    path: "/media-items/{id}/title",
+    summary: "Rename a show or movie (admin)",
+    request: { params: MetadataMatchPinParams, body: json(MediaItemTitleBody) },
+    responses: {
+      200: { description: "Renamed", ...json(MediaItemTitleResponse) },
+      404: { description: "Media item not found", ...json(MetadataErrorResponse) },
     },
   });
   registry.registerPath({

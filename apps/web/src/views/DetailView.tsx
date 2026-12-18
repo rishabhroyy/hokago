@@ -235,6 +235,22 @@ export function DetailView({ itemId }: { itemId: string }) {
   const [menu, setMenu] = useState<{ x: number; y: number; ep: EpisodeCard } | null>(null);
   const [titleMenu, setTitleMenu] = useState<{ x: number; y: number } | null>(null);
   const [fixOpen, setFixOpen] = useState(false);
+  // Admin rename: the h1 turns into an input (null = not editing).
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const saveTitle = (value: string) => {
+    const title = value.trim();
+    setRenaming(null);
+    if (!item || !title || title === item.title) return;
+    const prev = item.title;
+    setItem({ ...item, title });
+    api
+      .PATCH("/media-items/{id}/title", { params: { path: { id: item.id } }, body: { title } })
+      .then(({ data }) => {
+        if (!data) throw new Error("rename failed");
+        invalidateMediaItemDetail(item.id);
+      })
+      .catch(() => setItem((cur) => (cur ? { ...cur, title: prev } : cur)));
+  };
   const online = useOnline();
   const downloaded = useDownloadedIds();
 
@@ -414,12 +430,28 @@ export function DetailView({ itemId }: { itemId: string }) {
             </div>
 
             <div className="min-w-0 flex-1 pt-1">
-              <h1
-                className="mb-3 font-display text-title-xl font-black leading-[1.04] tracking-[-0.01em] [text-wrap:balance]"
-                onContextMenu={(e) => { e.preventDefault(); setTitleMenu({ x: e.clientX, y: e.clientY }); }}
-              >
-                {item.title}
-              </h1>
+              {renaming !== null ? (
+                <input
+                  autoFocus
+                  aria-label="Title"
+                  value={renaming}
+                  maxLength={200}
+                  onChange={(e) => setRenaming(e.target.value)}
+                  onBlur={(e) => saveTitle(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") e.currentTarget.blur();
+                    if (e.key === "Escape") setRenaming(null);
+                  }}
+                  className="mb-3 w-full rounded-[6px] bg-white/10 px-2 font-display text-title-xl font-black leading-[1.04] tracking-[-0.01em] outline-none ring-2 ring-wii"
+                />
+              ) : (
+                <h1
+                  className="mb-3 font-display text-title-xl font-black leading-[1.04] tracking-[-0.01em] [text-wrap:balance]"
+                  onContextMenu={(e) => { e.preventDefault(); setTitleMenu({ x: e.clientX, y: e.clientY }); }}
+                >
+                  {item.title}
+                </h1>
+              )}
               {item.originalTitle && item.originalTitle !== item.title && (
                 <p className="mb-3 -mt-1 text-body font-medium tracking-[0.02em] text-ink-3">{item.originalTitle}</p>
               )}
@@ -471,6 +503,19 @@ export function DetailView({ itemId }: { itemId: string }) {
                   >
                     <Icon name="search" className="h-3.5 w-3.5" />
                     Fix match
+                  </button>
+                )}
+                {online && isAdmin && (item.kind === "MOVIE" || item.kind === "SERIES") && (
+                  <button
+                    className="flex items-center gap-1 transition-colors hover:text-wii-deep"
+                    onClick={() => {
+                      s.select();
+                      setRenaming(item.title);
+                    }}
+                    title="Change the name shown everywhere (the folder on disk stays as it is)"
+                  >
+                    <Icon name="edit" className="h-3.5 w-3.5" />
+                    Rename
                   </button>
                 )}
               </div>

@@ -40,6 +40,10 @@ export type MetadataMatchPinBody = z.infer<typeof MetadataMatchPinBody>;
 
 export const MetadataMatchPinResponse = z.object({ pinned: z.boolean() });
 
+/** Rename a show or movie (the display title; the scanner still knows it by its folder). */
+export const MediaItemTitleBody = z.object({ title: z.string().trim().min(1).max(200) });
+export const MediaItemTitleResponse = z.object({ title: z.string() });
+
 export const MetadataMatchDeleteParams = z.object({ id: z.string() });
 export const MetadataMatchDeleteBody = z.object({ provider: MetadataMatchProvider });
 export const MetadataMatchDeleteResponse = z.object({ unpinned: z.boolean() });

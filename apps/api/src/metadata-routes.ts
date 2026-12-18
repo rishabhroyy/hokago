@@ -9,6 +9,8 @@ import {
   MetadataMatchPinParams,
   MetadataMatchPinBody,
   MetadataMatchPinResponse,
+  MediaItemTitleBody,
+  MediaItemTitleResponse,
   MetadataMatchDeleteParams,
   MetadataMatchDeleteBody,
   MetadataMatchDeleteResponse,
@@ -110,6 +112,26 @@ export async function registerMetadataRoutes(app: ZodFastifyInstance): Promise<v
       const results = await Promise.allSettled(names.map((name) => searchOne(name, query)));
       const candidates = results.flatMap((r, i) => (r.status === "fulfilled" ? r.value.matches.map((m) => toCandidate(names[i]!, m)) : []));
       return { candidates };
+    },
+  );
+
+  // ── Rename ───────────────────────────────────────────────────────────────
+  // The display title only: the scanner re-finds a renamed show by the folder
+  // name it recorded (FOLDER_NAME evidence), and rescans never touch titles.
+  app.patch(
+    "/media-items/:id/title",
+    {
+      preHandler: [app.authenticate, app.requireAdmin],
+      schema: { params: MetadataMatchPinParams, body: MediaItemTitleBody, response: { 200: MediaItemTitleResponse, 404: ErrorResponse } },
+    },
+    async (req, reply) => {
+      const { title } = req.body;
+      const { count } = await db.mediaItem.updateMany({
+        where: { id: req.params.id, kind: { in: ["SERIES", "MOVIE"] } },
+        data: { title, sortTitle: title.toLowerCase() },
+      });
+      if (count === 0) return reply.code(404).send({ error: "media item not found" });
+      return { title };
     },
   );
 

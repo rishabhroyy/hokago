@@ -86,6 +86,25 @@ function isSeasonLikeDirectory(dir: string, files: DiscoveredFile[], profile: Co
   return seasoned / files.length >= 0.5;
 }
 
+/**
+ * A show by its folder name: its title, or — once renamed in the UI — the
+ * folder name it was first found under (FOLDER_NAME evidence). Without the
+ * second, a rescan would create the folder's show all over again.
+ */
+function findSeries(db: PrismaClient, libraryId: string, folderTitle: string) {
+  return db.mediaItem.findFirst({
+    where: {
+      libraryId,
+      parentId: null,
+      kind: "SERIES",
+      OR: [
+        { title: folderTitle },
+        { evidence: { some: { signalType: "FOLDER_NAME", value: { path: ["title"], equals: folderTitle } } } },
+      ],
+    },
+  });
+}
+
 async function findOrCreateChild(
   db: PrismaClient,
   params: {
@@ -96,9 +115,12 @@ async function findOrCreateChild(
     seasonNumber?: number | null;
   },
 ): Promise<{ id: string; wasCreated: boolean }> {
-  const existing = await db.mediaItem.findFirst({
-    where: { libraryId: params.libraryId, parentId: params.parentId, kind: params.kind, title: params.title },
-  });
+  const existing =
+    params.kind === "SERIES"
+      ? await findSeries(db, params.libraryId, params.title)
+      : await db.mediaItem.findFirst({
+          where: { libraryId: params.libraryId, parentId: params.parentId, kind: params.kind, title: params.title },
+        });
   if (existing) return { id: existing.id, wasCreated: false };
   const created = await db.mediaItem.create({
     data: {
@@ -936,9 +958,7 @@ export async function ingestLibrary(
   for (const entry of rootEntries) {
     const dir = path.join(rootPath, entry.name);
     if (dirsWithMedia.has(dir)) continue;
-    const existing = await db.mediaItem.findFirst({
-      where: { libraryId, parentId: null, kind: "SERIES", title: entry.name },
-    });
+    const existing = await findSeries(db, libraryId, entry.name);
     if (existing) continue;
     const created = await db.mediaItem.create({
       data: {

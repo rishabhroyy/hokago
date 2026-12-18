@@ -35,7 +35,7 @@ import { getPrimaryProfile } from "./profile";
 import { clearDetailCache, fetchMediaItemDetail, keepDetailOffline } from "./browse-api";
 import { paths, useRouter } from "./router";
 import { Icon } from "./ui/icons";
-import { loadTrackPrefs, matchAudioPref, matchSubtitlePref, saveAudioPref, saveQualityPref, saveSubtitlePref, saveVolumePref, type TrackPrefs } from "./track-prefs";
+import { burnInTrack, loadTrackPrefs, matchAudioPref, matchSubtitlePref, saveAudioPref, saveQualityPref, saveSubtitlePref, saveVolumePref, type TrackPrefs } from "./track-prefs";
 import { audioTrackLabel } from "./language-names";
 import { useJassubRenderer, type LocalSubtitleSource } from "./useJassubRenderer";
 import { entryForFile, queueWatchState, queuedWatch } from "./offline";
@@ -586,6 +586,19 @@ export function WatchPage({ mediaFileId }: { mediaFileId: string }) {
     [subtitles, tracksForFile, mediaFileId],
   );
 
+  // Image subs (PGS/VobSub) can't be drawn in the browser: picking one restarts
+  // the stream with the server burning it in. burnPick is the viewer's choice
+  // for this file (absent: the start resolves it like downloads do — see
+  // burnInTrack); burnActive is what the current session actually burns.
+  const imageSubs = useMemo(
+    () => (tracksForFile === mediaFileId && !local ? subtitles.filter((t) => t.requiresBurnIn) : []),
+    [subtitles, tracksForFile, mediaFileId, local],
+  );
+  const [burnPick, setBurnPick] = useState<{ fileId: string; id: string | null } | null>(null);
+  const [burnActive, setBurnActive] = useState<{ fileId: string; id: string | null } | null>(null);
+  const burnRef = useRef({ active: burnActive, images: new Set<string>(), fileId: mediaFileId });
+  burnRef.current = { active: burnActive, images: new Set(imageSubs.map((t) => t.id)), fileId: mediaFileId };
+
   // Remembered subtitle preference drives the caption-menu default: null pref
   // means subs off (no default track), a matching track gets selected, and
   // without any preference the first renderable track stays the default.
@@ -810,10 +823,13 @@ export function WatchPage({ mediaFileId }: { mediaFileId: string }) {
         // the render-order-dependent memos left both stuck on the previous
         // title's (or the pre-fetch, pre-title empty) track id.
         const renderableSubs = data.subtitles.filter((t) => !t.requiresBurnIn);
+        const burned = burnInTrack(data.subtitles, prefs.subtitle);
         const subtitleDefault =
           prefs.subtitle === null
             ? null
-            : ((matchSubtitlePref(renderableSubs, prefs.subtitle) ?? renderableSubs[0])?.id ?? null);
+            : burned
+              ? burned.id
+              : ((matchSubtitlePref(renderableSubs, prefs.subtitle) ?? renderableSubs[0])?.id ?? null);
         setSubtitleSelection(subtitleDefault);
         setMountDefaultId(subtitleDefault);
         setTracksForFile(mediaFileId);
@@ -898,6 +914,7 @@ export function WatchPage({ mediaFileId }: { mediaFileId: string }) {
     if (!profileId || useSaved === null) return;
     let cancelled = false;
     const switchAt = switchAtRef.current ?? undefined;
+    let burnUsed: string | null = null;
     const startPlayback = async (): Promise<PlaybackStart> => {
       if (local) {
         // Still a real session when the server is up (non-negotiable #14) —
@@ -935,6 +952,16 @@ export function WatchPage({ mediaFileId }: { mediaFileId: string }) {
           absoluteDurationMs: data?.absoluteDurationMs ?? local.durationMs ?? 0,
         };
       }
+      // An image subtitle to burn in: the viewer's pick, or the same rule
+      // downloads use (preferred image track, or images are all there is).
+      if (burnPick?.fileId === mediaFileId) burnUsed = burnPick.id;
+      else {
+        const tracks = await api
+          .GET("/media-files/{id}/tracks", { params: { path: { id: mediaFileId } } })
+          .then(({ data }) => data)
+          .catch(() => undefined);
+        burnUsed = tracks ? (burnInTrack(tracks.subtitles, prefs.subtitle)?.id ?? null) : null;
+      }
       for (let attempt = 0; ; attempt++) {
         const { data, response } = await api.POST("/playback/start", {
           body: {
@@ -946,6 +973,7 @@ export function WatchPage({ mediaFileId }: { mediaFileId: string }) {
             // the server uses it for both the codec decision and the muxed
             // track. undefined leaves the file's default in charge.
             audioStreamIndex: prefs.audio?.streamIndex ?? undefined,
+            subtitleTrackId: burnUsed ?? undefined,
             startPositionMs: switchAt,
           },
         });
@@ -980,6 +1008,7 @@ export function WatchPage({ mediaFileId }: { mediaFileId: string }) {
         // be reset here too -- this is the one path those didn't cover.
         switchAtRef.current = null;
         const prevMethod = startRef.current?.method;
+        setBurnActive({ fileId: mediaFileId, id: burnUsed });
         setStart(data);
         audioDecodeFallbackTriedRef.current = false;
         videoDecodeFallbackTriedRef.current = false;
@@ -1052,7 +1081,7 @@ export function WatchPage({ mediaFileId }: { mediaFileId: string }) {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mediaFileId, mediaItemId, profileId, local, useSaved]);
+  }, [mediaFileId, mediaItemId, profileId, local, useSaved, burnPick]);
 
   // One progress report: a heartbeat on the session, or — a download played
   // offline, or a heartbeat that couldn't reach the server — the offline
@@ -1838,6 +1867,18 @@ export function WatchPage({ mediaFileId }: { mediaFileId: string }) {
   // hasTriggerEvent keeps them out.
   const handleTextTrackChange = useCallback((detail: TextTrack | null, nativeEvent: MediaTextTrackChangeEvent) => {
     setSubtitleSelection(detail?.id ?? null);
+    // Moving onto, off or between image subs restarts the stream with the new
+    // burn-in, from where the viewer is.
+    const b = burnRef.current;
+    const image = detail && b.images.has(detail.id) ? detail.id : null;
+    const session = startRef.current;
+    // Only against this file's own running session — while a new episode's
+    // start is in flight, its auto-selection is that start's business.
+    const active = b.active?.fileId === b.fileId ? b.active.id : undefined;
+    if (active !== undefined && image !== active && session && session.method !== "LOCAL") {
+      switchAtRef.current = Math.round(mediaTime(playerRef.current) * 1000 + timelineOffsetRef.current);
+      setBurnPick({ fileId: b.fileId, id: image });
+    }
     if (!userInteractedRef.current && !isUserGesture(nativeEvent)) return;
     saveSubtitlePref(detail ? { id: detail.id, lang: detail.language || null, title: detail.label || null } : null);
   }, []);
@@ -2287,6 +2328,18 @@ export function WatchPage({ mediaFileId }: { mediaFileId: string }) {
                 // The live selection (which may diverge from the remembered
                 // pref) is what a fresh player mount re-activates — a manual
                 // subtitle choice survives method-changing remounts.
+                default={t.id === mountDefaultId}
+              />
+            ))}
+            {/* Image subs: empty cue tracks whose selection restarts the stream burned in. */}
+            {imageSubs.map((t, index) => (
+              <Track
+                key={t.id}
+                id={t.id}
+                src={EMPTY_VTT}
+                kind="subtitles"
+                label={t.title ?? t.lang ?? `Subtitle ${renderable.length + index + 1}`}
+                language={t.lang ?? undefined}
                 default={t.id === mountDefaultId}
               />
             ))}

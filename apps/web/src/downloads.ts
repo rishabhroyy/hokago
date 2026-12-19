@@ -550,6 +550,8 @@ async function runJob(meta: EntryMeta): Promise<void> {
     setPending(id, null);
     setActivity(id, null);
     libraryChanged();
+    // The browser has its copy now; the server's prepared files are dead weight.
+    void deleteServerRow(id);
   });
 }
 

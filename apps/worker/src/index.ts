@@ -1654,6 +1654,26 @@ setInterval(() => {
     .catch((err) => console.error("metadata sweep failed:", err));
 }, metadataSweepMs);
 
+// Prepared downloads are only a hand-off to a browser, which drops the server
+// copy once saved. Anything finished but untouched for 12h was abandoned
+// (tab never came back, browser cleared); dirs without a row are crash leftovers.
+async function sweepDownloads(): Promise<void> {
+  const dir = path.join(configDir(), "downloads");
+  const stale = await db.download.findMany({
+    where: { status: { in: ["READY", "FAILED"] }, updatedAt: { lt: new Date(Date.now() - 12 * 3600_000) } },
+    select: { id: true },
+  });
+  await db.download.deleteMany({ where: { id: { in: stale.map((d) => d.id) } } });
+  const live = new Set((await db.download.findMany({ select: { id: true } })).map((d) => d.id));
+  const entries = await readdir(dir).catch(() => [] as string[]);
+  const gone = entries.filter((name) => !live.has(name.replace(/^\.(.*)\.tmp$/, "$1")));
+  await Promise.all(gone.map((name) => rm(path.join(dir, name), { recursive: true, force: true })));
+  if (stale.length + gone.length > 0) console.log(`download sweep: dropped ${stale.length} row(s), ${gone.length} dir(s)`);
+}
+const runDownloadSweep = () => void sweepDownloads().catch((err) => console.error("download sweep failed:", err));
+runDownloadSweep();
+setInterval(runDownloadSweep, 3600_000);
+
 // Lightweight periodic scan for libraries with scanMode WATCH_AND_PERIODIC / PERIODIC_ONLY
 const scanIntervalMs = Math.max(60_000, Number(process.env.HOKAGO_SCAN_INTERVAL_MS ?? 15 * 60_000));
 setInterval(async () => {

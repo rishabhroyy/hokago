@@ -18,20 +18,29 @@ const nvenc: HwaccelState = {
 const base = { inputPath: "/in.mkv", outputPath: "/out.mp4", hwaccel: nvenc, videoCodec: "h264_nvenc", maxHeight: 720 };
 const encoder = (args: string[]) => args[args.lastIndexOf("-c:v") + 1];
 
-// The K-On green-video bug: 10-bit HEVC must never go through the generic cuda hwaccel.
-test("10-bit HEVC on nvenc decodes with hevc_cuvid, encodes with nvenc", () => {
-  const args = buildDownloadArgs({ ...base, sourceVideoCodec: "hevc", bitDepth: 10 });
-  assert.equal(args.includes("-hwaccel"), false);
-  assert.deepEqual(args.slice(args.indexOf("hevc_cuvid") - 1, args.indexOf("hevc_cuvid") + 1), ["-c:v", "hevc_cuvid"]);
-  assert.ok(args.indexOf("hevc_cuvid") < args.indexOf("-i"));
+const hevc10 = { ...base, sourceVideoCodec: "hevc", bitDepth: 10 };
+// What a build or driver without working CUDA filters looks like.
+const cpuFilters = { ...nvenc, filters: new Set<string>() };
+
+test("10-bit HEVC on nvenc stays on the GPU and is converted there", () => {
+  const args = buildDownloadArgs(hevc10);
+  assert.equal(args[args.indexOf("-hwaccel_output_format") + 1], "cuda");
+  assert.match(args[args.indexOf("-vf") + 1]!, /scale_cuda=.*:format=nv12$/);
   assert.equal(encoder(args), "h264_nvenc");
 });
 
-test("10-bit HEVC on nvenc without hevc_cuvid: software decode, still nvenc encode", () => {
-  const args = buildDownloadArgs({ ...base, hwaccel: { ...nvenc, decoders: new Set() }, sourceVideoCodec: "hevc", bitDepth: 10 });
+// The K-On green-video bug: -hwaccel cuda garbles 10-bit frames copied to system memory.
+test("10-bit HEVC with CPU filters decodes with hevc_cuvid, or in software without it", () => {
+  const args = buildDownloadArgs({ ...hevc10, hwaccel: cpuFilters });
   assert.equal(args.includes("-hwaccel"), false);
-  assert.equal(args.includes("hevc_cuvid"), false);
+  assert.equal(args[args.indexOf("hevc_cuvid") - 1], "-c:v");
+  assert.ok(args.indexOf("hevc_cuvid") < args.indexOf("-i"));
   assert.equal(encoder(args), "h264_nvenc");
+
+  const software = buildDownloadArgs({ ...hevc10, hwaccel: { ...cpuFilters, decoders: new Set() } });
+  assert.equal(software.includes("-hwaccel"), false);
+  assert.equal(software.includes("hevc_cuvid"), false);
+  assert.equal(encoder(software), "h264_nvenc");
 });
 
 test("8-bit sources keep the generic cuda hwaccel decode", () => {
@@ -51,7 +60,6 @@ test("bitmap burn-in overlays the subtitle stream by its subtitle-relative index
   const args = buildDownloadArgs({ ...base, sourceVideoCodec: "hevc", bitDepth: 10, subtitleBurnIn: { streamIndex: 1, bitmap: true } });
   const graph = args[args.indexOf("-filter_complex") + 1]!;
   assert.match(graph, /\[0:s:1\].*overlay_cuda=y=H-h\[vout\]$/);
-  assert.equal(args[args.indexOf("hevc_cuvid") - 1], "-c:v");
   assert.equal(encoder(args), "h264_nvenc");
 });
 

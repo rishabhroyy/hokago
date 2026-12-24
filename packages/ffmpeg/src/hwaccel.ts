@@ -332,7 +332,8 @@ export function isHighBitDepth(source: VideoSource): boolean {
  * Decoding is the expensive part; encode-side upload is appended separately by
  * hwEncodeFilterTail when there is one.
  *
- * High-bit-depth sources on nvenc never use `-hwaccel cuda`. Downloading those
+ * High-bit-depth sources on nvenc never use `-hwaccel cuda` here (filters.ts
+ * does for HEVC, but only when the frames stay on the GPU). Downloading those
  * frames as nv12 garbles the picture (seen on a P620, 2026-09): ffmpeg copies the raw P010 bytes into the
  * nv12 buffer without converting them (n7.1 hwcontext_cuda.c,
  * cuda_transfer_data). hevc_cuvid outputs honest P010 in system memory instead.

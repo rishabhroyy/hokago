@@ -120,15 +120,18 @@ function nvidiaPipeline(state: HwaccelState, input: VideoPipelineInput): { input
 
   const source = { codec: input.sourceVideoCodec ?? null, bitDepth: input.bitDepth ?? null };
   const decode = hwDecodeArgs(state, source);
-  // Leave decoded frames on the GPU where hwDecodeArgs uses `-hwaccel cuda`.
-  const inputArgs = decode.includes("-hwaccel")
+  // Leave decoded frames on the GPU where hwDecodeArgs uses `-hwaccel cuda`,
+  // and for 10-bit HEVC when scale_cuda is there to convert it. hwDecodeArgs
+  // avoids -hwaccel for 10-bit because of the copy to system memory, which
+  // never happens here.
+  const inputArgs = decode.includes("-hwaccel") || (source.codec === "hevc" && scaler === "scale_cuda")
     ? ["-hwaccel", "cuda", "-hwaccel_device", "cu", "-hwaccel_output_format", "cuda"]
     : decode;
   // scale_npp only takes 8-bit frames; scale_cuda converts P010 itself.
   const uploadFormat = scaler === "scale_cuda" && isHighBitDepth(source) ? "p010" : "nv12";
   const { w, h } = scaleSize(input);
   // hwupload passes frames already on the GPU straight through. The rest are
-  // software-decoded: 10-bit, AV1, or a file `-hwaccel` turned out not to
+  // software-decoded: 10-bit H.264, AV1, or a file `-hwaccel` turned out not to
   // support (4:4:4 H.264, say), which ffmpeg only finds out while decoding.
   // overlay_cuda blends alpha onto yuv420p only.
   const video =

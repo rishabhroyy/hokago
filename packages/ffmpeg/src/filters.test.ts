@@ -49,15 +49,34 @@ test("8-bit: frames stay on the GPU from decode to encode", () => {
   assert.equal(graph, "format=nv12|cuda,hwupload,scale_cuda=w='min(-2,iw)':h='min(720,ih)':format=nv12");
 });
 
-test("10-bit: never -hwaccel cuda; uploaded as P010 and converted on the GPU", () => {
+test("10-bit HEVC stays on the GPU and is converted there", () => {
   const { input, graph } = run({ bitDepth: 10 });
-  assert.equal(input.includes("-hwaccel"), false);
-  assert.match(input, /-c:v hevc_cuvid$/);
+  assert.match(input, /-hwaccel cuda -hwaccel_device cu -hwaccel_output_format cuda$/);
   assert.match(graph, /^format=p010\|cuda,hwupload,scale_cuda=.*:format=nv12$/);
+});
+
+// Copying 10-bit frames to system memory with -hwaccel cuda garbles them.
+test("10-bit HEVC uses hevc_cuvid, not -hwaccel, whenever frames leave the GPU", () => {
+  for (const over of [
+    { hwaccel: state("nvenc", ["scale_npp"]) },
+    { hdr: { transfer: "smpte2084", passthrough: true } as const },
+    { subtitleBurnIn: { streamIndex: 0, bitmap: false } },
+    { subtitleBurnIn: pgs, hwaccel: state("nvenc", ["scale_cuda"]) },
+  ]) {
+    const { input } = run({ bitDepth: 10, ...over });
+    assert.match(input, /-c:v hevc_cuvid$/);
+    assert.equal(input.includes("-hwaccel"), false);
+  }
 });
 
 test("scale_npp can't take 10-bit frames, so those are uploaded as nv12", () => {
   assert.match(run({ bitDepth: 10, hwaccel: state("nvenc", ["scale_npp"]) }).graph, /^format=nv12\|cuda,hwupload,scale_npp=/);
+});
+
+test("10-bit H.264 has no GPU decoder: decoded in software, uploaded as P010", () => {
+  const { input, graph } = run({ sourceVideoCodec: "h264", bitDepth: 10 });
+  assert.equal(input.includes("-hwaccel"), false);
+  assert.match(graph, /^format=p010\|cuda,hwupload,scale_cuda=/);
 });
 
 test("AV1 is decoded in software, whatever the GPU, and still scaled and encoded on it", () => {

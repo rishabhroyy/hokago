@@ -40,11 +40,14 @@ const decoderArgs = (args: string[]) => {
   return input[0] === "-init_hw_device" ? input.slice(4) : input;
 };
 
-// 10-bit sources must never go through `-hwaccel cuda` (see hwDecodeArgs).
-// These cover every filter combination, since each takes a different path.
-test("10-bit HEVC on nvenc, plain: hevc_cuvid decode, then uploaded for GPU scale and encode", () => {
+const onGpu = ["-hwaccel", "cuda", "-hwaccel_device", "cu", "-hwaccel_output_format", "cuda"];
+
+// 10-bit frames must never reach system memory through `-hwaccel cuda` (see
+// hwDecodeArgs). These cover every filter combination, since each takes a
+// different path.
+test("10-bit HEVC on nvenc, plain: decode, scale and encode on the GPU", () => {
   const args = buildFfmpegArgs(baseInput);
-  assert.deepEqual(decoderArgs(args), ["-c:v", "hevc_cuvid"]);
+  assert.deepEqual(decoderArgs(args), onGpu);
   assert.match(args[args.indexOf("-vf") + 1]!, /^format=p010\|cuda,hwupload,scale_cuda=.*format=nv12$/);
   assert.equal(videoEncoder(args), "h264_nvenc");
 });
@@ -59,16 +62,16 @@ test("10-bit HEVC on nvenc with tone mapping: hevc_cuvid decode, CPU filters, nv
   assert.equal(videoEncoder(args), "h264_nvenc");
 });
 
-test("10-bit HEVC on nvenc with bitmap burn-in: hevc_cuvid decode, GPU overlay, nvenc encode", () => {
+test("10-bit HEVC on nvenc with bitmap burn-in: all on the GPU", () => {
   const args = buildFfmpegArgs({ ...baseInput, subtitleBurnIn: { streamIndex: 0, bitmap: true } });
-  assert.deepEqual(decoderArgs(args), ["-c:v", "hevc_cuvid"]);
+  assert.deepEqual(decoderArgs(args), onGpu);
   assert.match(args[args.indexOf("-filter_complex") + 1]!, /format=p010\|cuda,hwupload,.*overlay_cuda=y=H-h\[vout\]$/);
   assert.equal(videoEncoder(args), "h264_nvenc");
 });
 
 // --enable-cuvid and --enable-nvenc are independent configure flags.
-test("10-bit HEVC without hevc_cuvid in the build: software decode, still nvenc encode", () => {
-  for (const extra of [{}, { hdr: pq }, { subtitleBurnIn: { streamIndex: 0, bitmap: true } }]) {
+test("10-bit HEVC with CPU filters, without hevc_cuvid in the build: software decode, still nvenc encode", () => {
+  for (const extra of [{ hdr: pq }, { subtitleBurnIn: { streamIndex: 0, bitmap: false } }]) {
     const args = buildFfmpegArgs({ ...baseInput, ...extra, hwaccel: { ...nvencHwaccel, decoders: new Set() } });
     assert.deepEqual(decoderArgs(args), []);
     assert.equal(videoEncoder(args), "h264_nvenc");
@@ -86,7 +89,7 @@ test("10-bit H.264 on nvenc: software decode, uploaded for GPU scale and encode"
 
 test("8-bit HEVC on nvenc keeps frames on the GPU from decode to encode", () => {
   const args = buildFfmpegArgs({ ...baseInput, bitDepth: 8 });
-  assert.deepEqual(decoderArgs(args), ["-hwaccel", "cuda", "-hwaccel_device", "cu", "-hwaccel_output_format", "cuda"]);
+  assert.deepEqual(decoderArgs(args), onGpu);
   assert.match(args[args.indexOf("-vf") + 1]!, /^format=nv12\|cuda,hwupload,scale_cuda=/);
 });
 

@@ -20,7 +20,7 @@ export interface DownloadEncodeInput {
   videoCodec?: string;
   /** Which audio track to keep, counted among audio streams only (`0:a:N`). Default 0. */
   audioRelIndex?: number;
-  /** Source video codec + bit depth — 10-bit HEVC needs a different nvenc decode path. */
+  /** Source video codec + bit depth — picks the decoder (hwDecodeArgs). */
   sourceVideoCodec?: string | null;
   bitDepth?: number | null;
 }
@@ -41,16 +41,7 @@ export function buildDownloadArgs(input: DownloadEncodeInput): string[] {
   const args: string[] = ["-y", "-hide_banner", "-loglevel", "error"];
   if (input.hwaccel) {
     args.push(...hwEncodeInitArgs(input.hwaccel));
-    // 10-bit HEVC on nvenc: the generic `-hwaccel cuda` P010->NV12 download
-    // corrupts frames on Pascal (green/garbled video; see hls.ts
-    // nvencCuvidWorkaround). The explicit hevc_cuvid decoder converts
-    // correctly and hands system-memory frames to the same CPU filter chain
-    // below; the encode stays on nvenc either way. No hevc_cuvid in this
-    // build → software decode, still nvenc encode.
-    const nvenc10BitHevc =
-      input.hwaccel.method === "nvenc" && input.sourceVideoCodec === "hevc" && (input.bitDepth ?? 8) >= 10;
-    if (!nvenc10BitHevc) args.push(...hwDecodeArgs(input.hwaccel));
-    else if (input.hwaccel.decoders.has("hevc_cuvid")) args.push("-c:v", "hevc_cuvid");
+    args.push(...hwDecodeArgs(input.hwaccel, { codec: input.sourceVideoCodec ?? null, bitDepth: input.bitDepth ?? null }));
   }
   args.push("-i", input.inputPath);
 

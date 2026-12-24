@@ -1,6 +1,14 @@
 import path from "node:path";
 
-import { hwDecodeArgs, hwEncodeFilterTail, hwEncodeInitArgs, hwEncodeQualityArgs, isHwEncoder, type HwaccelState } from "./hwaccel.js";
+import {
+  hwDecodeArgs,
+  hwEncodeFilterTail,
+  hwEncodeInitArgs,
+  hwEncodeQualityArgs,
+  isHighBitDepth,
+  isHwEncoder,
+  type HwaccelState,
+} from "./hwaccel.js";
 
 // libx264/libx265 preset names, fastest to slowest — same set for both
 // encoders. Software-encode speed is the one lever operators without any
@@ -18,17 +26,6 @@ function softwarePreset(): string {
   const requested = process.env.HOKAGO_TRANSCODE_PRESET;
   return requested && X264_PRESETS.has(requested) ? requested : DEFAULT_SOFTWARE_PRESET;
 }
-
-// nvenc encoder name -> its software equivalent, for the 10-bit-HEVC-on-nvenc
-// CPU fallback (see isNvenc10BitUnsafeForCpuFallback below) — pickVideoEncoder
-// (the caller) already resolved the encoder to one of these before this
-// function ever saw the toneMap/subtitleBurnIn combination that makes it
-// unsafe here.
-const NVENC_SOFTWARE_FALLBACK: Record<string, string> = {
-  h264_nvenc: "libx264",
-  hevc_nvenc: "libx265",
-  av1_nvenc: "libaom-av1",
-};
 
 /**
  * How many segments the upfront VOD playlist advertises for a file.
@@ -178,10 +175,9 @@ export interface SegmentJobInput {
    */
   hwaccel?: HwaccelState;
   /** Source codec (ffprobe name, e.g. "hevc") — distinct from `videoCodec`
-   *  above, which is the output *encoder*. Only consulted for the nvenc
-   *  10-bit HEVC decode workaround below. */
+   *  above, which is the output *encoder*. Picks the decoder (hwDecodeArgs). */
   sourceVideoCodec?: string | null;
-  /** Source bit depth — see the nvenc 10-bit HEVC decode workaround below. */
+  /** Source bit depth — picks the decoder too. */
   bitDepth?: number | null;
 }
 
@@ -231,13 +227,13 @@ function escapeFilterPath(p: string): string {
  * transcode pays a CPU resize plus two PCIe round-trips per frame, which is
  * exactly the "GPU should be fast but transcoding is slow" report. NVIDIA's
  * documented fast path keeps the frames on-GPU end-to-end: decode with
- * `-hwaccel_output_format cuda`, scale + 10→8-bit conversion via NPP's
- * scale_npp, straight into h264_nvenc (which consumes CUDA frames directly).
+ * `-hwaccel_output_format cuda`, scale via NPP's scale_npp, straight into
+ * h264_nvenc (which consumes CUDA frames directly).
  *
  * Gated to the cases where nothing forces a CPU stage: no tone map (the
  * zscale chain needs system frames) and no subtitle burn-in (libass /
- * overlay also run on CPU). Anything else keeps the existing nv12-download
- * pipeline, same as vaapi/qsv — and a runtime failure on this path falls
+ * overlay also run on CPU). Those decode to system memory and still encode on
+ * nvenc, same as vaapi/qsv — and a runtime failure on this path falls
  * back to CPU via the usual reportHwFailure retry, so the worst case is the
  * behavior we have today.
  */
@@ -255,8 +251,9 @@ export function buildFfmpegArgs(input: SegmentJobInput): string[] {
   // always lands frames in system memory — so it stays gated on hwaccel being
   // active at all, independent of which encoder ends up running.
   const usingHwEncoder = input.hwaccel ? isHwEncoder(input.hwaccel, input.videoCodec ?? "libx264") : false;
-  // True only for the nvenc residual path: hardware decode, GPU-resident
-  // scale, no CPU-only stage — frames never leave video memory.
+  const source = { codec: input.sourceVideoCodec ?? null, bitDepth: input.bitDepth ?? null };
+  // True only for the nvenc residual path: GPU-resident scale and encode, no
+  // CPU-only stage.
   const gpuResidentNvenc =
     usingHwEncoder &&
     input.hwaccel?.method === "nvenc" &&
@@ -270,72 +267,19 @@ export function buildFfmpegArgs(input: SegmentJobInput): string[] {
     input.hwaccel.filters.has("scale_npp") &&
     !input.toneMap &&
     !input.subtitleBurnIn;
-  // Confirmed on real hardware (2026-09-17, driver 580.178.04): ffmpeg's
-  // generic hwaccel-framework GPU-side P010->NV12 downconversion
-  // (`-hwaccel_output_format nv12`, and likewise `cuda` feeding scale_npp's
-  // own format=nv12) produces visibly corrupted output for a 10-bit HEVC
-  // source on this driver — reproduced identically via both the
-  // gpuResidentNvenc scale_npp path and the plain nv12-download path, and
-  // absent with a pure CPU decode. The NVDEC hardware decoder itself is
-  // NOT at fault: explicit `-c:v hevc_cuvid` decoding (ffmpeg's other, older
-  // NVIDIA decoder entry point, which does its own internal P010->NV12
-  // conversion via a different code path) produces correct frames, and
-  // `-c:v hevc_cuvid` -> `format=nv12,hwupload_cuda` -> nvenc keeps the
-  // entire pipeline GPU-resident (decode AND encode) with no corruption.
-  const nvenc10BitHevcSource =
-    input.hwaccel?.method === "nvenc" && input.sourceVideoCodec === "hevc" && (input.bitDepth ?? 8) >= 10;
-  // Only verified for the gpuResidentNvenc-eligible shape (no tone-map, no
-  // subtitle burn-in — the actually-reported failure). Tone-map/burn-in need
-  // the CPU filter chain, which would need a further hwdownload after this
-  // workaround's hwupload that hasn't been tested against real hardware —
-  // rather than risk an unverified combination silently corrupting output
-  // too, that narrower case still falls through to hwDecodeArgs below, which
-  // the isNvenc10BitUnsafeForCpuFallback gate (right below) forces onto pure
-  // CPU decode instead.
-  //
-  // Also requires hevc_cuvid to actually be compiled into this ffmpeg build:
-  // --enable-cuvid (decoders) and --enable-nvenc (encoders) are independent
-  // configure flags, same reasoning as the scale_npp check gpuResidentNvenc
-  // already does above. Without this, a build that has nvenc but not cuvid
-  // would hard-fail spawning ffmpeg ("Unknown decoder") on the very first
-  // 10-bit HEVC session, and that failure — hwaccel being truthy — trips
-  // attemptHwFallback's reportHwFailure, disabling hardware for every OTHER
-  // session on the process for the retry cooldown too. Missing the decoder
-  // routes to the same safe full-CPU fallback as the tone-map/burn-in case
-  // instead of ever reaching that failure mode.
-  const nvencCuvidWorkaround = gpuResidentNvenc && nvenc10BitHevcSource && (input.hwaccel?.decoders.has("hevc_cuvid") ?? false);
-  // Every OTHER nvenc decode path (hwDecodeArgs, always used for
-  // tone-map/subtitle-burn-in and any non-residual case) also goes through
-  // the same confirmed-broken `-hwaccel_output_format nv12` conversion —
-  // conservatively drop to full CPU there for a 10-bit HEVC source instead
-  // of risking the same corruption in an untested combination.
-  const isNvenc10BitUnsafeForCpuFallback = nvenc10BitHevcSource && !nvencCuvidWorkaround;
-  // Only remap when input.videoCodec is actually one of nvenc's own encoder
-  // names (usingHwEncoder) — pickVideoEncoder can already have fallen back to
-  // a software encoder on its own (e.g. hevc_nvenc missing from this ffmpeg
-  // build), in which case input.videoCodec is already correct and blindly
-  // remapping it here (e.g. an unmapped "libx265" silently becoming
-  // "libx264") would override an already-right choice with the wrong codec.
-  const effectiveVideoCodec = isNvenc10BitUnsafeForCpuFallback && usingHwEncoder
-    ? (NVENC_SOFTWARE_FALLBACK[input.videoCodec ?? ""] ?? "libx264")
-    : input.videoCodec;
-  const effectiveUsingHwEncoder = usingHwEncoder && !isNvenc10BitUnsafeForCpuFallback;
+  // scale_npp only takes 8-bit CUDA frames, and 10-bit sources can't be
+  // decoded straight to them (see hwDecodeArgs). Those are decoded to system
+  // memory, converted to nv12 there and uploaded.
+  const uploadToGpu = gpuResidentNvenc && isHighBitDepth(source);
   const audioMap = `0:a:${input.audioStreamIndex ?? 0}?`;
   const args: string[] = ["-y", "-hide_banner", "-loglevel", "error"];
   // hw init devices first (the named device the upload filters reference),
   // then the hw decode flags that also carry the -i argument. nvenc needs no
   // init device; the residual path keeps decoded frames in GPU memory.
-  if (input.hwaccel && !isNvenc10BitUnsafeForCpuFallback) {
-    if (nvencCuvidWorkaround) {
-      // No -hwaccel/-hwaccel_output_format at all — that's the mechanism
-      // confirmed broken above. hevc_cuvid manages its own device and its
-      // own (correct) P010->NV12 conversion internally.
-      args.push("-c:v", "hevc_cuvid");
-    } else if (gpuResidentNvenc) {
-      args.push("-hwaccel", "cuda", "-hwaccel_output_format", "cuda");
-    } else {
-      args.push(...(usingHwEncoder ? hwEncodeInitArgs(input.hwaccel) : []), ...hwDecodeArgs(input.hwaccel));
-    }
+  if (input.hwaccel) {
+    if (usingHwEncoder) args.push(...hwEncodeInitArgs(input.hwaccel));
+    if (gpuResidentNvenc && !uploadToGpu) args.push("-hwaccel", "cuda", "-hwaccel_output_format", "cuda");
+    else args.push(...hwDecodeArgs(input.hwaccel, source));
   }
   // Fast input-side seek: placing -ss BEFORE -i jumps the demuxer straight to
   // the target seek point with no decoding. With an explicit fastSeekMs the
@@ -372,20 +316,10 @@ export function buildFfmpegArgs(input: SegmentJobInput): string[] {
 
   const videoFilters: string[] = [];
   if (input.toneMap) videoFilters.push(...TONE_MAP_FILTERS);
-  if (nvencCuvidWorkaround) {
-    // hevc_cuvid (selected above) downloads decoded frames to system memory
-    // in its own correct NV12 by default — format=nv12 here is a cheap
-    // no-op confirming that, then hwupload_cuda re-uploads to GPU memory so
-    // the rest of the pipeline (scale_npp below, nvenc) stays GPU-resident.
-    // This is what actually avoids the confirmed-broken conversion: it
-    // never runs through -hwaccel_output_format at all.
-    videoFilters.push("format=nv12", "hwupload_cuda");
-  }
+  if (uploadToGpu) videoFilters.push("format=nv12", "hwupload_cuda");
   if (gpuResidentNvenc) {
     // Same min() semantics as the CPU scale below, evaluated in the GPU
-    // device context instead. format=nv12 makes NPP convert 10-bit sources
-    // (HEVC Main 10) to 8-bit 4:2:0 on-GPU — the 10→8-bit step the CPU path
-    // does via format=yuv420p. Odd-dimension sources fail here and ride the
+    // device context instead. Odd-dimension sources fail here and ride the
     // hw→CPU fallback; every real-world resolution is even. The w/h
     // expressions resolve once at init (eval=init default). No cap (the
     // common full-quality case) falls back to a no-op iw/ih passthrough
@@ -400,14 +334,14 @@ export function buildFfmpegArgs(input: SegmentJobInput): string[] {
   // Browsers can't decode high-bit-depth h264 — scale preserves the input
   // pix_fmt, so a 10-bit source (HEVC Main 10) would come out as h264 High
   // 10 and every MSE append would be rejected. Force 8-bit 4:2:0. Skipped on
-  // the residual nvenc path: scale_npp's format=nv12 already did the 10→8-bit
-  // conversion on-GPU, and `format` can't touch CUDA frames anyway.
+  // the residual nvenc path: frames are already nv12 there, and `format` can't
+  // touch CUDA frames anyway.
   if (!gpuResidentNvenc) videoFilters.push("format=yuv420p");
   // hw encoders take hw-frames (vaapi/qsv): upload the filtered CPU frames
   // at the end of the chain. nvenc accepts system frames — no tail. Gated on
   // usingHwEncoder, not just input.hwaccel — see the comment at the top of
   // this function.
-  const hwTail = effectiveUsingHwEncoder && input.hwaccel ? hwEncodeFilterTail(input.hwaccel) : [];
+  const hwTail = usingHwEncoder && input.hwaccel ? hwEncodeFilterTail(input.hwaccel) : [];
   if (hwTail.length > 0) videoFilters.push(...hwTail);
 
   if (input.subtitleBurnIn) {
@@ -422,7 +356,7 @@ export function buildFfmpegArgs(input: SegmentJobInput): string[] {
     if (videoFilters.length > 0) args.push("-vf", videoFilters.join(","));
   }
 
-  args.push("-c:v", effectiveVideoCodec ?? "libx264");
+  args.push("-c:v", input.videoCodec ?? "libx264");
   // Live transcoding is a realtime-serving path, not a one-off rip —
   // veryfast + CRF 23 keeps the first segment on screen in seconds. The
   // cap below (when provided) bounds the bitrate; without a cap CRF 23 is
@@ -433,7 +367,7 @@ export function buildFfmpegArgs(input: SegmentJobInput): string[] {
   // encoder — gated on usingHwEncoder for the same reason as the filter/init
   // args above.
   const hwQuality =
-    effectiveUsingHwEncoder && input.hwaccel ? hwEncodeQualityArgs(input.hwaccel, input.maxVideoBitrateKbps) : null;
+    usingHwEncoder && input.hwaccel ? hwEncodeQualityArgs(input.hwaccel, input.maxVideoBitrateKbps) : null;
   if (hwQuality) args.push(...hwQuality);
   else args.push("-preset", softwarePreset(), "-crf", "23");
   // No B-frames: the B-frame reorder puts a pts/dts skew on every keyframe,
@@ -450,7 +384,7 @@ export function buildFfmpegArgs(input: SegmentJobInput): string[] {
   // nvenc turns a forced keyframe into a plain I-frame unless told otherwise,
   // and the HLS muxer only cuts at real keyframes — segments would drift off
   // the playlist's fixed grid.
-  if (effectiveUsingHwEncoder && input.hwaccel?.method === "nvenc") args.push("-forced-idr", "1");
+  if (usingHwEncoder && input.hwaccel?.method === "nvenc") args.push("-forced-idr", "1");
   // Matroska sources (fansubs) can carry dozens of streams; without a big
   // muxer queue a temporarily-full packet buffer aborts the whole job
   // mid-episode ("Too many packets buffered") — classic mid-playback stall.

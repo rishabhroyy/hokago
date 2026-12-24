@@ -3,6 +3,7 @@ import { readdir } from "node:fs/promises";
 import path from "node:path";
 
 import { Prisma, PrismaClient, type ContentProfile } from "@hokago/db";
+import type { VideoSource } from "@hokago/ffmpeg/hwaccel";
 
 import { resolveArtwork, upsertArtworkDescriptor, type ArtworkDescriptor } from "./artwork.js";
 import { clusterByRuntime } from "./cluster.js";
@@ -14,7 +15,7 @@ import { mapLimit } from "./limit.js";
 import { findNfoForFile } from "./nfo.js";
 import { parseFilename } from "./parse-filename.js";
 import { cleanFolderTitle } from "./parsers/scene.js";
-import { probeFile, type ProbeResult } from "./probe.js";
+import { probeFile, videoSourceOf, type ProbeResult } from "./probe.js";
 import { syncMediaStreams, syncSubtitleTracks } from "./streams.js";
 import { type DiscoveredFile, groupByDirectory, walkVideoFiles } from "./walk.js";
 
@@ -727,7 +728,7 @@ async function ingestLeafItem(
     };
   }
 
-  const artworkStored = await storeArtwork(db, mediaItemId, dir, file.path, probe?.attachedPics ?? [], probe?.durationMs ?? null);
+  const artworkStored = await storeArtwork(db, mediaItemId, dir, file.path, probe?.attachedPics ?? [], probe?.durationMs ?? null, probe && videoSourceOf(probe));
   return { mediaItemId, artworkStored, needsArtwork: null, trickplayNeeded: null, title, year: parsed.year };
 }
 
@@ -739,8 +740,9 @@ export async function storeArtwork(
   filePath: string,
   attachedPics: Parameters<typeof resolveArtwork>[2],
   durationMs: number | null,
+  source: VideoSource | null,
 ): Promise<number> {
-  const artworkList = await resolveArtwork(dir, filePath, attachedPics, durationMs);
+  const artworkList = await resolveArtwork(dir, filePath, attachedPics, durationMs, source);
   let artworkStored = 0;
   for (const art of artworkList) {
     await upsertArtworkDescriptor(db, mediaItemId, art);

@@ -31,7 +31,7 @@ import { adoptCanonicalSeries, processAcquireImport, resolveSeriesDirOnDisk } fr
 import { ingestLibrary, storeArtwork } from "@hokago/scanner/ingest";
 import { pruneMissingMedia } from "@hokago/scanner/prune";
 import { resolveMetadataStep, buildProviderChain } from "@hokago/scanner/metadata";
-import { probeFile } from "@hokago/scanner/probe";
+import { probeFile, videoSourceOf } from "@hokago/scanner/probe";
 import { generateTrickplaySheets, isNothingWrittenError } from "@hokago/scanner/trickplay";
 import { killTrackedChildren, trackedPidCount, trackPid, untrackPid } from "@hokago/scanner/child-registry";
 import { configDir, probeConfigDir, findSidecarArt, upsertArtworkDescriptor } from "@hokago/scanner/artwork";
@@ -348,7 +348,7 @@ async function processArtwork(job: Job<ArtworkJobData>): Promise<void> {
     // (re-derive, don't accumulate) — attachedPics never crossed the
     // wire in ArtworkJobData, so this is also the only correct way to get them.
     const probe = await probeFile(filePath);
-    await storeArtwork(db, mediaItemId, dir, filePath, probe?.attachedPics ?? [], durationMs ?? probe?.durationMs ?? null);
+    await storeArtwork(db, mediaItemId, dir, filePath, probe?.attachedPics ?? [], durationMs ?? probe?.durationMs ?? null, probe && videoSourceOf(probe));
     await db.jobFailure.deleteMany({ where: { mediaItemId, jobType: QUEUE_NAMES.ARTWORK } });
   } catch (err) {
     // Fail-soft: a hw-decode failure retires hw (the setter holds the same
@@ -393,7 +393,7 @@ async function processTrickplay(job: Job<TrickplayJobData>): Promise<void> {
       return;
     }
 
-    const result = await generateTrickplaySheets(filePath, duration, mediaFileId);
+    const result = await generateTrickplaySheets(filePath, duration, mediaFileId, probe && videoSourceOf(probe));
     await db.trickplay.upsert({
       where: { mediaFileId },
       create: {

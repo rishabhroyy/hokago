@@ -49,7 +49,7 @@ export interface HwaccelState {
   encoders: Set<string>;
   /** filter names this ffmpeg build offers (from `ffmpeg -filters`) — scale_npp gates the nvenc residual path */
   filters: Set<string>;
-  /** decoder names this ffmpeg build offers (from `ffmpeg -decoders`) — hevc_cuvid gates the nvenc 10-bit-HEVC decode workaround (see hls.ts) */
+  /** decoder names this ffmpeg build offers (from `ffmpeg -decoders`) — hevc_cuvid gates 10-bit HEVC decode on nvenc (see hwDecodeArgs) */
   decoders: Set<string>;
   /** true when a runtime failure flipped this process to CPU */
   disabledAfterFailure: boolean;
@@ -150,8 +150,7 @@ function readFilters(): Promise<Set<string>> {
 
 /**
  * Decoder names offered by this ffmpeg build — e.g. hevc_cuvid, the explicit
- * NVIDIA decoder entry point buildFfmpegArgs' 10-bit-HEVC-on-nvenc workaround
- * needs (see hls.ts). `--enable-cuvid` (decoders) and `--enable-nvenc`
+ * NVIDIA decoder 10-bit HEVC needs (see hwDecodeArgs). `--enable-cuvid` (decoders) and `--enable-nvenc`
  * (encoders) are independent ffmpeg configure flags — a build can have nvenc
  * without cuvid, so this can't be inferred from `encoders` the way the
  * residual path already correctly doesn't infer scale_npp from nvenc either.
@@ -278,18 +277,35 @@ export function hwActive(state: HwaccelState): boolean {
   return state.method !== "none";
 }
 
+/** The source video stream, as far as picking a decoder goes. */
+export interface VideoSource {
+  /** ffprobe name, e.g. "hevc". */
+  codec: string | null;
+  bitDepth: number | null;
+}
+
+export function isHighBitDepth(source: VideoSource): boolean {
+  return (source.bitDepth ?? 8) > 8;
+}
+
 /**
  * Decode-side flags placed before `-i`: hardware decode with the frames
- * downloaded to system memory (`-hwaccel_output_format nv12`) so the CPU
- * filter chains the rest of the pipeline uses (scale, tone-map, subtitles,
- * tile) keep working unchanged. Decoding is the expensive part; encode-side
- * upload is appended separately by hwEncodeFilterTail when there is one.
+ * downloaded to system memory, so the CPU filter chains the rest of the
+ * pipeline uses (scale, tone-map, subtitles, tile) keep working unchanged.
+ * Decoding is the expensive part; encode-side upload is appended separately by
+ * hwEncodeFilterTail when there is one.
+ *
+ * High-bit-depth sources on nvenc never use `-hwaccel cuda`. Downloading those
+ * frames as nv12 garbles the picture (seen on a P620, 2026-09): ffmpeg copies the raw P010 bytes into the
+ * nv12 buffer without converting them (n7.1 hwcontext_cuda.c,
+ * cuda_transfer_data). hevc_cuvid outputs honest P010 in system memory instead.
+ * Without it, and for other codecs, no flags: software decode.
  */
-export function hwDecodeArgs(state: HwaccelState): string[] {
-  if (!hwActive(state)) return [];
+export function hwDecodeArgs(state: HwaccelState, source: VideoSource): string[] {
   switch (state.method) {
     case "nvenc":
-      return ["-hwaccel", "cuda", "-hwaccel_output_format", "nv12"];
+      if (!isHighBitDepth(source)) return ["-hwaccel", "cuda", "-hwaccel_output_format", "nv12"];
+      return source.codec === "hevc" && state.decoders.has("hevc_cuvid") ? ["-c:v", "hevc_cuvid"] : [];
     case "vaapi":
     case "qsv":
       return ["-hwaccel", state.method, "-hwaccel_device", state.device!, "-hwaccel_output_format", "nv12"];

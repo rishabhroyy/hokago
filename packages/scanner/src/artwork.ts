@@ -4,6 +4,7 @@ import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { Prisma, type PrismaClient } from "@hokago/db";
+import type { VideoSource } from "@hokago/ffmpeg/hwaccel";
 
 import { ARTWORK_SOURCE_PRIORITY, SIDECAR_ART_FILENAMES, SIDECAR_ART_SUFFIXES } from "./constants.js";
 import { composePoster, selectBestFrame } from "./generate-art.js";
@@ -178,8 +179,12 @@ export async function extractEmbeddedArt(
  * lowest priority, always source=GENERATED — silently replaced by anything
  * better later (self-healing). No baked-in title text (skipped for now).
  */
-export async function generateArt(filePath: string, durationMs: number): Promise<ArtworkDescriptor[]> {
-  const frame = await selectBestFrame(filePath, durationMs);
+export async function generateArt(
+  filePath: string,
+  durationMs: number,
+  source: VideoSource | null,
+): Promise<ArtworkDescriptor[]> {
+  const frame = await selectBestFrame(filePath, durationMs, source);
   if (!frame) return [];
 
   const results: ArtworkDescriptor[] = [];
@@ -268,6 +273,7 @@ export async function resolveArtwork(
   filePath: string,
   attachedPics: AttachedPic[],
   durationMs: number | null,
+  source: VideoSource | null,
 ): Promise<ArtworkDescriptor[]> {
   const sidecar = await findSidecarArt(dir, filePath);
   const embedded = sidecar.some((a) => a.kind === "POSTER") ? null : await extractEmbeddedArt(filePath, attachedPics);
@@ -277,7 +283,7 @@ export async function resolveArtwork(
 
   const needsBackdrop = !have.has("BACKDROP");
   const needsPoster = !have.has("POSTER");
-  const generated = needsBackdrop || needsPoster ? (durationMs ? await generateArt(filePath, durationMs) : []) : [];
+  const generated = needsBackdrop || needsPoster ? (durationMs ? await generateArt(filePath, durationMs, source) : []) : [];
 
   return [
     ...sidecar,

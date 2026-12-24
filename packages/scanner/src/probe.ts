@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { open, type FileHandle } from "node:fs/promises";
+import type { VideoSource } from "@hokago/ffmpeg/hwaccel";
 import { trackPid, untrackPid } from "./child-registry.js";
 
 /** Like promisify(execFile), but registers the child's PID so a worker's SIGTERM handler can reap it . */
@@ -418,6 +419,13 @@ export async function probeFile(filePath: string): Promise<ProbeResult | null> {
   } catch {
     return null;
   }
+}
+
+/** The stream ffmpeg decodes by default for this file: the first video stream that isn't cover art. */
+export function videoSourceOf(probe: ProbeResult): VideoSource | null {
+  const pics = new Set(probe.attachedPics.map((p) => p.streamIndex));
+  const video = probe.streams.find((s) => s.type === "VIDEO" && !pics.has(s.index));
+  return video ? { codec: video.codec, bitDepth: video.bitDepth } : null;
 }
 
 /** Extracts one attached-picture stream to a JPEG file on disk. */

@@ -1,6 +1,8 @@
 import { copyFile, mkdir, rm } from "node:fs/promises";
 import path from "node:path";
 
+import type { VideoSource } from "@hokago/ffmpeg/hwaccel";
+
 import { configDir } from "./artwork.js";
 import { runFfmpeg } from "./generate-art.js";
 import { mapLimit } from "./limit.js";
@@ -90,11 +92,12 @@ export interface TrickplayResult {
  *  stays dense and the API's duration-derived tile math never desyncs. Only a
  *  genuinely undecodable tile (corrupt region, decode error) throws — that is
  *  the poison-pill case. Hardware decode is applied by runFfmpeg itself (the
- *  worker sets its hw state at boot), so no hw args are passed here. */
+ *  worker sets its hw state at boot), from `source`, so no hw args are passed here. */
 export async function generateTrickplaySheets(
   filePath: string,
   durationMs: number,
   mediaFileId: string,
+  source: VideoSource | null,
 ): Promise<TrickplayResult> {
   const totalTiles = Math.ceil(durationMs / TRICKPLAY_INTERVAL_MS);
   const dir = path.join(configDir(), "cache", "trickplay", mediaFileId);
@@ -141,7 +144,7 @@ export async function generateTrickplaySheets(
           "5",
           tilePath,
         ],
-        { timeoutMs: TILE_TIMEOUT_MS },
+        { timeoutMs: TILE_TIMEOUT_MS, source },
       );
     } catch (err) {
       // A keyframe-seek that lands past the last real frame (container

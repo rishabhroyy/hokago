@@ -622,15 +622,7 @@ async function resolveHwaccelForSpawn(
   waitMs: number = GPU_SLOT_WAIT_MS,
 ): Promise<{ hwaccel: HwaccelState; gpuSlot: string | null }> {
   if (hwaccel.method === "none") return { hwaccel, gpuSlot: null };
-  // A 10-bit HEVC source used to corrupt on nvenc (see packages/ffmpeg/src/hls.ts's
-  // nvenc10BitHevcSource/nvencCuvidWorkaround — the real, hardware-verified
-  // fix lives there, in buildFfmpegArgs, which has the codec/tone-map/
-  // subtitle-burn-in context needed to pick the right decode strategy and
-  // encoder fallback together). This function only decides the GPU-slot
-  // budget claim, not whether hw is safe for the source — that's still
-  // "nvenc" here on purpose so pickVideoEncoder keeps choosing nvenc for the
-  // common case buildFfmpegArgs now handles correctly.
-  const gpuSlot = await acquireGpuSlot(waitMs);
+  const gpuSlot = await acquireGpuSlot(waitMs, "live");
   // A shallow copy, not the shared getHwaccel()/reportHwFailure() singleton
   // reference — LiveSession.hwaccel gets stored long-term (until this
   // session's next restart), and reportHwFailure mutates that singleton

@@ -32,84 +32,64 @@ const baseInput: SegmentJobInput = {
   toneMap: false,
 };
 
-// The actual reported-bug scenario: a 10-bit HEVC source on nvenc, verified
-// against real hardware (see hls.ts's nvencCuvidWorkaround comment) -- decode
-// must go through the explicit hevc_cuvid decoder, not the generic hwaccel
-// framework (confirmed broken for this exact combination on real hardware).
-test("10-bit HEVC + nvenc + no tone-map/burn-in uses the hevc_cuvid decode workaround, still fully GPU-resident", () => {
+const videoEncoder = (args: string[]) => args[args.lastIndexOf("-c:v") + 1];
+/** Everything before -i that picks a decoder. */
+const decoderArgs = (args: string[]) => args.slice(args.indexOf("error") + 1, args.indexOf("-i"));
+
+// 10-bit sources must never go through `-hwaccel cuda` (see hwDecodeArgs).
+// These cover every filter combination, since each takes a different path.
+test("10-bit HEVC on nvenc, plain: hevc_cuvid decode, then uploaded for GPU scale and encode", () => {
   const args = buildFfmpegArgs(baseInput);
-  assert.deepEqual(args.slice(4, 6), ["-c:v", "hevc_cuvid"]);
-  assert.equal(args.includes("-hwaccel"), false);
-  const vf = args[args.indexOf("-vf") + 1];
-  assert.match(vf!, /^format=nv12,hwupload_cuda,scale_npp=/);
-  const cIndex = args.lastIndexOf("-c:v");
-  assert.equal(args[cIndex + 1], "h264_nvenc");
+  assert.deepEqual(decoderArgs(args), ["-c:v", "hevc_cuvid"]);
+  assert.match(args[args.indexOf("-vf") + 1]!, /^format=nv12,hwupload_cuda,scale_npp=/);
+  assert.equal(videoEncoder(args), "h264_nvenc");
 });
 
-// Tone-map needs the CPU filter chain -- no verified-safe hardware
-// combination exists for this, so it must fall through to full CPU rather
-// than risk an untested combination corrupting output the same way.
-test("10-bit HEVC + nvenc + tone-map falls back to full CPU decode and encode", () => {
+test("10-bit HEVC on nvenc with tone mapping: hevc_cuvid decode, CPU filters, nvenc encode", () => {
   const args = buildFfmpegArgs({ ...baseInput, toneMap: true });
-  assert.equal(args.includes("-hwaccel"), false);
-  assert.equal(args.includes("hevc_cuvid"), false);
-  const cIndex = args.lastIndexOf("-c:v");
-  assert.equal(args[cIndex + 1], "libx264");
-  const vf = args[args.indexOf("-vf") + 1];
-  assert.match(vf!, /^zscale=/);
+  assert.deepEqual(decoderArgs(args), ["-c:v", "hevc_cuvid"]);
+  const vf = args[args.indexOf("-vf") + 1]!;
+  assert.match(vf, /^zscale=/);
+  // Reducing to 8-bit before the tone map would band.
+  assert.equal(vf.includes("nv12"), false);
+  assert.equal(videoEncoder(args), "h264_nvenc");
 });
 
-// gpuResidentNvenc's gate is symmetric across !toneMap and !subtitleBurnIn --
-// this exercises the other half, since a PGS/bitmap subtitle needing burn-in
-// on a 10-bit HEVC nvenc source is the other named case the CPU fallback
-// exists for.
-test("10-bit HEVC + nvenc + subtitle burn-in falls back to full CPU decode and encode", () => {
+test("10-bit HEVC on nvenc with bitmap burn-in: hevc_cuvid decode, CPU overlay, nvenc encode", () => {
   const args = buildFfmpegArgs({ ...baseInput, subtitleBurnIn: { streamIndex: 0, bitmap: true } });
-  assert.equal(args.includes("-hwaccel"), false);
-  assert.equal(args.includes("hevc_cuvid"), false);
-  assert.equal(args.includes("-vf"), false);
-  assert.equal(args.includes("-filter_complex"), true);
-  const cIndex = args.lastIndexOf("-c:v");
-  assert.equal(args[cIndex + 1], "libx264");
+  assert.deepEqual(decoderArgs(args), ["-c:v", "hevc_cuvid"]);
+  assert.match(args[args.indexOf("-filter_complex") + 1]!, /overlay\[vout\]$/);
+  assert.equal(videoEncoder(args), "h264_nvenc");
 });
 
-// Same tone-map case, but the nvenc encoder itself wasn't compiled in, so
-// pickVideoEncoder already resolved a software HEVC encoder -- the CPU
-// fallback must not blindly remap that already-correct choice.
-test("10-bit HEVC + tone-map with a non-nvenc videoCodec leaves the encoder choice untouched", () => {
-  const args = buildFfmpegArgs({ ...baseInput, toneMap: true, videoCodec: "libx265" });
-  const cIndex = args.lastIndexOf("-c:v");
-  assert.equal(args[cIndex + 1], "libx265");
+// --enable-cuvid and --enable-nvenc are independent configure flags.
+test("10-bit HEVC without hevc_cuvid in the build: software decode, still nvenc encode", () => {
+  for (const extra of [{}, { toneMap: true }, { subtitleBurnIn: { streamIndex: 0, bitmap: true } }]) {
+    const args = buildFfmpegArgs({ ...baseInput, ...extra, hwaccel: { ...nvencHwaccel, decoders: new Set() } });
+    assert.deepEqual(decoderArgs(args), []);
+    assert.equal(videoEncoder(args), "h264_nvenc");
+  }
 });
 
-// hevc_cuvid missing from this ffmpeg build (--enable-cuvid and
-// --enable-nvenc are independent configure flags) must not attempt the
-// workaround -- that would hard-fail ffmpeg and, via attemptHwFallback,
-// disable hardware acceleration process-wide for every other session.
-test("10-bit HEVC + nvenc without hevc_cuvid compiled in falls back to full CPU instead of a hard failure", () => {
-  const args = buildFfmpegArgs({ ...baseInput, hwaccel: { ...nvencHwaccel, decoders: new Set() } });
-  assert.equal(args.includes("hevc_cuvid"), false);
-  assert.equal(args.includes("-hwaccel"), false);
-  const cIndex = args.lastIndexOf("-c:v");
-  assert.equal(args[cIndex + 1], "libx264");
-});
-
-// 8-bit HEVC is unaffected -- the pre-existing gpuResidentNvenc scale_npp
-// path (not the new hevc_cuvid workaround) still applies unchanged.
-test("8-bit HEVC + nvenc still uses the original gpuResidentNvenc scale_npp path", () => {
-  const args = buildFfmpegArgs({ ...baseInput, bitDepth: 8 });
-  assert.deepEqual(args.slice(4, 8), ["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"]);
-  assert.equal(args.includes("hevc_cuvid"), false);
-  const vf = args[args.indexOf("-vf") + 1];
-  assert.match(vf!, /^scale_npp=/);
-});
-
-// A plain h264 source (not HEVC) at any bit depth is unaffected -- the
-// workaround is scoped to the specific codec it was verified against.
-test("10-bit-flagged h264 source (not HEVC) is unaffected by the hevc_cuvid workaround", () => {
+// NVDEC has no 10-bit H.264, so ffmpeg would hand software frames to a filter
+// chain expecting CUDA ones and die, taking hwaccel down for the whole process.
+test("10-bit H.264 on nvenc: software decode, uploaded for GPU scale and encode", () => {
   const args = buildFfmpegArgs({ ...baseInput, sourceVideoCodec: "h264" });
-  assert.equal(args.includes("hevc_cuvid"), false);
-  assert.deepEqual(args.slice(4, 8), ["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"]);
+  assert.deepEqual(decoderArgs(args), []);
+  assert.match(args[args.indexOf("-vf") + 1]!, /^format=nv12,hwupload_cuda,scale_npp=/);
+  assert.equal(videoEncoder(args), "h264_nvenc");
+});
+
+test("8-bit HEVC on nvenc keeps frames on the GPU from decode to encode", () => {
+  const args = buildFfmpegArgs({ ...baseInput, bitDepth: 8 });
+  assert.deepEqual(decoderArgs(args), ["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"]);
+  assert.match(args[args.indexOf("-vf") + 1]!, /^scale_npp=/);
+});
+
+test("a software encoder picked by the caller is left alone", () => {
+  const args = buildFfmpegArgs({ ...baseInput, toneMap: true, videoCodec: "libx265" });
+  assert.equal(videoEncoder(args), "libx265");
+  assert.equal(args[args.indexOf("-crf") + 1], "23");
 });
 
 test("nvenc gets a real quality target, the caller's cap, and IDR keyframes at segment boundaries", () => {

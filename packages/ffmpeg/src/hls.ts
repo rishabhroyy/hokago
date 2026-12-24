@@ -447,6 +447,10 @@ export function buildFfmpegArgs(input: SegmentJobInput): string[] {
   // Deterministic segment boundaries — only meaningful when re-encoding,
   // which is exactly the branch this is in.
   args.push("-force_key_frames", `expr:gte(t,n_forced*${input.segmentSeconds})`);
+  // nvenc turns a forced keyframe into a plain I-frame unless told otherwise,
+  // and the HLS muxer only cuts at real keyframes — segments would drift off
+  // the playlist's fixed grid.
+  if (effectiveUsingHwEncoder && input.hwaccel?.method === "nvenc") args.push("-forced-idr", "1");
   // Matroska sources (fansubs) can carry dozens of streams; without a big
   // muxer queue a temporarily-full packet buffer aborts the whole job
   // mid-episode ("Too many packets buffered") — classic mid-playback stall.

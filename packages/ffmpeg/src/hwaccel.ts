@@ -332,9 +332,10 @@ export function hwEncodeFilterTail(state: HwaccelState): string[] {
  * Quality/speed options for the hw encoders — replaces the software
  * `-preset veryfast -crf 23`, which hardware encoders reject outright (vaapi
  * has no `-preset`, nvenc's preset names differ). Per-method equivalent:
- * vaapi CQP via `-qp`, qsv via `-global_quality`, nvenc via p-profile +
- * `-crf` (cq level). With a bitrate cap the caller still pushes
- * -maxrate/-bufsize; here only the rate-control base is set.
+ * vaapi CQP via `-qp`, qsv via `-global_quality`, nvenc via `-cq`. nvenc has
+ * no `-crf` (ffmpeg only warns), and without `-b:v 0` its default 2 Mbps
+ * average bitrate overrides the quality target. With a bitrate cap the caller
+ * still pushes -maxrate/-bufsize; here only the rate-control base is set.
  */
 export function hwEncodeQualityArgs(state: HwaccelState, capKbps?: number): string[] | null {
   if (!hwActive(state)) return null;
@@ -344,7 +345,7 @@ export function hwEncodeQualityArgs(state: HwaccelState, capKbps?: number): stri
     case "qsv":
       return capKbps !== undefined ? ["-b:v", `${capKbps}k`] : ["-global_quality", "23"];
     default:
-      return ["-preset", "p5", "-crf", "23"];
+      return ["-preset", "p5", "-rc", "vbr", "-cq", "23", "-b:v", "0"];
   }
 }
 

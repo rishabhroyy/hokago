@@ -53,3 +53,9 @@ test("bitmap burn-in overlays the subtitle stream by its subtitle-relative index
   assert.equal(args[args.indexOf("hevc_cuvid") - 1], "-c:v");
   assert.equal(encoder(args), "h264_nvenc");
 });
+
+test("nvenc downloads use the shared quality target, without the HLS-only -forced-idr", () => {
+  const args = buildDownloadArgs({ ...base, sourceVideoCodec: "h264", bitDepth: 8 });
+  assert.match(args.join(" "), /-preset p5 -rc vbr -cq 23 -b:v 0/);
+  assert.equal(args.includes("-forced-idr"), false);
+});

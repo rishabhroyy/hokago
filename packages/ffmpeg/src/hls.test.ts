@@ -112,6 +112,21 @@ test("10-bit-flagged h264 source (not HEVC) is unaffected by the hevc_cuvid work
   assert.deepEqual(args.slice(4, 8), ["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"]);
 });
 
+test("nvenc gets a real quality target, the caller's cap, and IDR keyframes at segment boundaries", () => {
+  const args = buildFfmpegArgs({ ...baseInput, maxVideoBitrateKbps: 8000 });
+  const joined = args.join(" ");
+  assert.equal(args.includes("-crf"), false);
+  assert.match(joined, /-preset p5 -rc vbr -cq 23 -b:v 0 .*-maxrate 8000k -bufsize 16000k/);
+  assert.match(joined, /-force_key_frames \S+ -forced-idr 1/);
+});
+
+test("a software encode gets neither nvenc's rate control nor -forced-idr", () => {
+  const args = buildFfmpegArgs({ ...baseInput, hwaccel: undefined, videoCodec: "libx264" });
+  assert.equal(args[args.indexOf("-crf") + 1], "23");
+  assert.equal(args.includes("-cq"), false);
+  assert.equal(args.includes("-forced-idr"), false);
+});
+
 test("buildM3u8 still produces a sane playlist (sanity check, unrelated to this fix)", () => {
   const playlist = buildM3u8(12_000, 4);
   assert.match(playlist, /#EXTM3U/);

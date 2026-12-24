@@ -1,4 +1,4 @@
-import { execFileSync, execFile } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, statSync } from "node:fs";
 import { mkdir, open, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
@@ -19,6 +19,7 @@ import {
   HLS_SEGMENT_SECONDS,
 } from "@hokago/ffmpeg/device-profile";
 import { buildM3u8, buildTruncatedM3u8, buildFfmpegArgs, segmentForPosition } from "@hokago/ffmpeg/hls";
+import { keyframeAtOrBeforeMs } from "@hokago/ffmpeg/keyframe";
 import { buildRemuxArgs, buildResumeInput, patchRemuxMehd } from "@hokago/ffmpeg/remux";
 import { spawnFfmpeg, type RunningTranscode } from "@hokago/ffmpeg/spawn";
 import { getHwaccel, reportHwFailure, type HwaccelState } from "@hokago/ffmpeg/hwaccel";
@@ -102,10 +103,6 @@ function qualityOutDir(sessionId: string, maxWidth: number, maxHeight: number): 
 // `overlay` filter (decodes the bitmap and composites it). Everything else is
 // text, burned in via libass's `subtitles` filter.
 const BITMAP_SUBTITLE_FORMATS = new Set(["PGS", "VOBSUB", "DVBSUB"]);
-
-// Bounds the keyframe probe below so a wedged ffprobe (e.g. slow/stalled disk
-// I/O) can't hang /playback/start forever — falls back to the raw position.
-const KEYFRAME_PROBE_TIMEOUT_MS = 15_000;
 
 // ffmpeg's `0:a:N` addresses the Nth AUDIO-type stream, not the absolute
 // container stream index MediaStream.streamIndex stores — same conversion
@@ -253,61 +250,6 @@ async function resumePositionMs(profileId: string, mediaItemId: string, duration
   }
   if (state.positionMs < 30_000) return 0;
   return Math.min(state.positionMs, Math.max(0, durationMs - 30_000));
-}
-
-/**
- * The keyframe ffmpeg's fast input seek (`-ss`) lands on for a target: the
- * last keyframe at-or-before it. REMUX-only now: copy mode can only begin at
- * a keyframe packet, and the mp4 muxer normalizes the output timeline to 0,
- * so REMUX streams start at exactly this keyframe's media time and the
- * reported startMs equals the browser's actual timeline origin. TRANSCODE no
- * longer uses the value as its origin — it accurate-seeks to the exact
- * target (see probeTranscodeSeek) — but still needs it as the input-seek
- * anchor (see below). Bounded read keeps the scan to the resume position.
- * Async: an ffprobe of a long file can take seconds, and a synchronous spawn
- * would freeze the whole API. Null on any probe failure (or an empty
- * keyframe list, e.g. a target before the file's first keyframe) — callers
- * fall back to their legacy paths.
- */
-async function keyframeAtOrBeforeMs(path: string, positionMs: number): Promise<number | null> {
-  if (positionMs <= 0) return 0;
-  try {
-    const out = await new Promise<string>((resolve, reject) => {
-      execFile(
-        "ffprobe",
-        [
-          "-v",
-          "error",
-          "-select_streams",
-          "v:0",
-          "-skip_frame",
-          "nokey",
-          "-show_entries",
-          "frame=pts_time",
-          "-of",
-          "csv=p=0",
-          "-read_intervals",
-          `%${positionMs / 1000}`,
-          path,
-        ],
-        { maxBuffer: 16 * 1024 * 1024, timeout: KEYFRAME_PROBE_TIMEOUT_MS },
-        (err, stdout) => (err ? reject(err) : resolve(stdout)),
-      );
-    });
-    let last: number | null = null;
-    for (const line of out.trim().split("\n")) {
-      const t = Number(line);
-      if (!Number.isNaN(t) && (last === null || t > last)) last = t;
-    }
-    // Floor, never round: a rounded-up anchor (59.9996 → 60000) combined with
-    // an omitted post-input seek would start the stream early while reporting
-    // the exact target — the same drift class probeTranscodeSeek exists to kill.
-    return last === null ? null : Math.floor(last * 1000);
-  } catch {
-    // Probe failure — caller falls back (REMUX: requested position with a
-    // legacy -ss remux; TRANSCODE: legacy seek split).
-    return null;
-  }
 }
 
 /**
@@ -848,7 +790,7 @@ async function restartTranscode(
     const isRemux = (overrides?.method ?? live.method) === "REMUX";
     // The stream origin must equal the client's reported offset exactly, or
     // sub/clock sync drifts. REMUX fast-seeks and can only start at the probed
-    // keyframe (up to KEYFRAME_PROBE_TIMEOUT_MS on a slow disk); TRANSCODE
+    // keyframe (the probe can take seconds on a slow disk); TRANSCODE
     // accurate-seeks to the raw target, anchored on its own probed keyframe
     // (see probeTranscodeSeek) so the input seek lands exactly and the
     // remainder decodes forward frame-exact. Run alongside the

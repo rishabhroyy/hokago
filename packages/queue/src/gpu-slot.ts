@@ -9,7 +9,7 @@ const STALE_MS = 3 * REFRESH_MS;
 
 const refreshTimers = new Map<string, NodeJS.Timeout>();
 
-/** "live" = someone is watching and waiting; "background" = trickplay/artwork. */
+/** "live" = someone is watching and waiting; "background" = trickplay, artwork, downloads. */
 export type GpuSlotPriority = "live" | "background";
 
 function limit(): number {
@@ -28,8 +28,8 @@ export function slotLimitFor(priority: GpuSlotPriority, total: number): number {
 /**
  * Cross-process GPU concurrent-hw-session budget, shared via valkey between
  * apps/api's live playback transcodes and apps/worker's background
- * trickplay/artwork sweeps -- both spawn ffmpeg against the same physical
- * GPU with no other coordination between the two processes, so a background
+ * trickplay/artwork sweeps and download encodes -- both spawn ffmpeg against
+ * the same physical GPU with no other coordination between the two processes, so a background
  * sweep can exhaust the GPU's real concurrent-session capacity right as a
  * live TRANSCODE starts, silently degrading playback.
  *

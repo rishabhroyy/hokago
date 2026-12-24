@@ -26,6 +26,8 @@ import {
   type AnicliDownloadJobData,
   type AcquireImportJobData,
   type Job,
+  acquireGpuSlot,
+  releaseGpuSlot,
 } from "@hokago/queue";
 import { adoptCanonicalSeries, processAcquireImport, resolveSeriesDirOnDisk } from "./acquire-import.js";
 import { ingestLibrary, storeArtwork } from "@hokago/scanner/ingest";
@@ -70,6 +72,10 @@ setArtworkHwaccel(hwaccel);
 function reportJobHwFailure(where: string, err: unknown): void {
   if (hwaccel.method !== "none") reportHwFailure(hwaccel.method, `${where}: ${String(err).slice(0, 200)}`);
 }
+
+// Nobody is watching a download being prepared, so it waits a while for the GPU
+// before settling for a slow CPU encode.
+const DOWNLOAD_GPU_WAIT_MS = 10 * 60 * 1000;
 
 const scanQueue = new Queue<ScanJobData>(QUEUE_NAMES.SCAN, {
   connection,
@@ -580,19 +586,20 @@ async function processDownload(job: Job<DownloadJobData>): Promise<void> {
           bitDepth: videoStream?.bitDepth ?? null,
           hdr: sourceHdr(videoStream?.hdrMeta),
         });
+      const gpuSlot = hwInUse() ? await acquireGpuSlot(DOWNLOAD_GPU_WAIT_MS, "background") : null;
       try {
-        // Offline encodes are quality-first: same encoder selection as live
-        // transcoding, so a hw failure here falls back the same way (one
-        // CPU re-encode inside the job, then the queue's own retries).
-        const useHw = hwaccel.method !== "none";
-        await runFfmpegToCompletion(encode(useHw ? hwaccel : undefined), onTime);
-      } catch (err) {
-        if (hwaccel.method !== "none") {
-          reportHwFailure(hwaccel.method, `download ${downloadId}: ${String(err).slice(0, 200)}`);
+        // Another job may have reported a GPU failure while this one waited.
+        const useHw = gpuSlot !== null && hwInUse();
+        try {
+          await runFfmpegToCompletion(encode(useHw ? hwaccel : undefined), onTime);
+        } catch (err) {
+          if (!useHw) throw err;
+          reportJobHwFailure(`download ${downloadId}`, err);
+          await releaseGpuSlot(gpuSlot);
           await runFfmpegToCompletion(encode(undefined), onTime);
-        } else {
-          throw err;
         }
+      } finally {
+        await releaseGpuSlot(gpuSlot);
       }
       mediaFilename = "media.mp4";
     }

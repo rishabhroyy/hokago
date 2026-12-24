@@ -1,16 +1,8 @@
 import path from "node:path";
 
-import { cpuVideoFilters, videoMapArgs, type SubtitleBurnIn } from "./filters.js";
+import { videoPipeline, type SubtitleBurnIn } from "./filters.js";
 import type { SourceHdr } from "./hdr.js";
-import {
-  hwDecodeArgs,
-  hwEncodeFilterTail,
-  hwEncodeInitArgs,
-  hwEncodeQualityArgs,
-  isHighBitDepth,
-  isHwEncoder,
-  type HwaccelState,
-} from "./hwaccel.js";
+import { hwEncodeQualityArgs, isHwEncoder, type HwaccelState } from "./hwaccel.js";
 
 // libx264/libx265 preset names, fastest to slowest — same set for both
 // encoders. Software-encode speed is the one lever operators without any
@@ -164,12 +156,10 @@ export interface SegmentJobInput {
   /** A selected subtitle track that requires burn-in. */
   subtitleBurnIn?: SubtitleBurnIn;
   /**
-   * Resolved hardware acceleration state — when active, the decode runs on
-   * the GPU, frames are downloaded to system memory (the CPU filter chain
-   * below is untouched), and vaapi/qsv upload back to the encoder. Omit for
-   * a pure software encode. Callers must NOT hand over a state that was
-   * already disabled by reportHwFailure — pickVideoEncoder handles the
-   * encoder, this only affects flags.
+   * Resolved hardware acceleration state (see videoPipeline for what runs
+   * where). Omit for a pure software encode. Callers must NOT hand over a
+   * state that was already disabled by reportHwFailure — pickVideoEncoder
+   * handles the encoder, this only affects flags.
    */
   hwaccel?: HwaccelState;
   /** Source codec (ffprobe name, e.g. "hevc") — distinct from `videoCodec`
@@ -177,6 +167,9 @@ export interface SegmentJobInput {
   sourceVideoCodec?: string | null;
   /** Source bit depth — picks the decoder too. */
   bitDepth?: number | null;
+  /** Source frame size: places a burned-in subtitle. */
+  sourceWidth?: number | null;
+  sourceHeight?: number | null;
 }
 
 /**
@@ -199,67 +192,10 @@ export interface SegmentJobInput {
  * the playlist already promised. `-loglevel error` keeps stderr to
  * failures only (the tail that TranscodeJob.lastError captures).
  */
-/**
- * Full-GPU (residual-frame) path for nvenc — the pipeline that makes a GPU
- * transcode actually fast. Default nvenc mode decodes on the GPU but
- * downloads every frame to system memory (`-hwaccel_output_format nv12`),
- * runs scale/format on the CPU, then uploads again for the encoder: a 4K→1080p
- * transcode pays a CPU resize plus two PCIe round-trips per frame, which is
- * exactly the "GPU should be fast but transcoding is slow" report. NVIDIA's
- * documented fast path keeps the frames on-GPU end-to-end: decode with
- * `-hwaccel_output_format cuda`, scale via NPP's scale_npp, straight into
- * h264_nvenc (which consumes CUDA frames directly).
- *
- * Gated to the cases where nothing forces a CPU stage: no tone map (the
- * zscale chain needs system frames) and no subtitle burn-in (libass /
- * overlay also run on CPU). Those decode to system memory and still encode on
- * nvenc, same as vaapi/qsv — and a runtime failure on this path falls
- * back to CPU via the usual reportHwFailure retry, so the worst case is the
- * behavior we have today.
- */
 export function buildFfmpegArgs(input: SegmentJobInput): string[] {
-  // pickVideoEncoder (the caller) falls back per-codec to a *software*
-  // encoder whenever this hwaccel method has no compiled-in hw encoder for
-  // the chosen codec (e.g. h264_vaapi present, hevc_vaapi absent) — the
-  // state's `method` stays the active hw method regardless. Encode-side hw
-  // setup (device init, hwupload tail) must only run when the resolved
-  // encoder is actually this method's own — otherwise hw-uploaded frames get
-  // fed to a software encoder that only accepts system memory, ffmpeg aborts
-  // the encode, and the fail-soft path disables hardware acceleration for
-  // every other session on the process even though only this one codec was
-  // unsupported. Decode-side offload (hwDecodeArgs) has no such conflict — it
-  // always lands frames in system memory — so it stays gated on hwaccel being
-  // active at all, independent of which encoder ends up running.
   const usingHwEncoder = input.hwaccel ? isHwEncoder(input.hwaccel, input.videoCodec ?? "libx264") : false;
-  const source = { codec: input.sourceVideoCodec ?? null, bitDepth: input.bitDepth ?? null };
-  // True only for the nvenc residual path: GPU-resident scale and encode, no
-  // CPU-only stage.
-  const gpuResidentNvenc =
-    usingHwEncoder &&
-    input.hwaccel?.method === "nvenc" &&
-    // The residual path's on-GPU scaler is scale_npp (NPP), which only exists
-    // when the ffmpeg build was compiled with --enable-libnpp. A build without
-    // it must not attempt the path: ffmpeg fails with "No such filter:
-    // scale_npp", the transcode dies, and reportHwFailure flips the whole
-    // process to CPU — the "GPU detected but transcoding is slow" report. Gate
-    // on the filter actually being present so such builds ride the nv12-
-    // download path (CPU scale + nvenc encode) instead.
-    input.hwaccel.filters.has("scale_npp") &&
-    !input.hdr &&
-    !input.subtitleBurnIn;
-  // scale_npp only takes 8-bit CUDA frames, and 10-bit sources can't be
-  // decoded straight to them (see hwDecodeArgs). Those are decoded to system
-  // memory, converted to nv12 there and uploaded.
-  const uploadToGpu = gpuResidentNvenc && isHighBitDepth(source);
-  const args: string[] = ["-y", "-hide_banner", "-loglevel", "error"];
-  // hw init devices first (the named device the upload filters reference),
-  // then the hw decode flags that also carry the -i argument. nvenc needs no
-  // init device; the residual path keeps decoded frames in GPU memory.
-  if (input.hwaccel) {
-    if (usingHwEncoder) args.push(...hwEncodeInitArgs(input.hwaccel));
-    if (gpuResidentNvenc && !uploadToGpu) args.push("-hwaccel", "cuda", "-hwaccel_output_format", "cuda");
-    else args.push(...hwDecodeArgs(input.hwaccel, source));
-  }
+  const { inputArgs, mapArgs } = videoPipeline({ ...input, audioRelIndex: input.audioStreamIndex });
+  const args: string[] = ["-y", "-hide_banner", "-loglevel", "error", ...inputArgs];
   // Fast input-side seek: placing -ss BEFORE -i jumps the demuxer straight to
   // the target seek point with no decoding. With an explicit fastSeekMs the
   // caller passed a probed keyframe, so the demuxer lands exactly there and
@@ -293,36 +229,7 @@ export function buildFfmpegArgs(input: SegmentJobInput): string[] {
   } else if (accurateSeekSeconds <= 0.1 && input.fastSeekMs === undefined) args.push("-ss", "0.1");
   else args.push("-ss", String(accurateSeekSeconds));
 
-  let videoFilters: string[];
-  if (gpuResidentNvenc) {
-    // Same min() semantics as the CPU scale, evaluated in the GPU device
-    // context instead. Odd-dimension sources fail here and ride the hw→CPU
-    // fallback; every real-world resolution is even. The w/h expressions
-    // resolve once at init (eval=init default). No cap (the common
-    // full-quality case) falls back to a no-op iw/ih passthrough instead of
-    // requiring a resize — a real resize was never the point of this branch,
-    // only staying GPU-resident is.
-    const scaleW = input.maxWidth !== undefined ? `min(${input.maxWidth},iw)` : "iw";
-    const scaleH = input.maxHeight !== undefined ? `min(${input.maxHeight},ih)` : "ih";
-    videoFilters = [
-      ...(uploadToGpu ? ["format=nv12", "hwupload_cuda"] : []),
-      `scale_npp=w='${scaleW}':h='${scaleH}':format=nv12`,
-    ];
-  } else {
-    videoFilters = cpuVideoFilters(input);
-  }
-  args.push(
-    ...videoMapArgs({
-      inputPath: input.inputPath,
-      filters: videoFilters,
-      // vaapi/qsv encoders take hw frames; nvenc accepts system ones (no tail).
-      // Gated on usingHwEncoder, not just input.hwaccel — see the comment at
-      // the top of this function.
-      hwTail: usingHwEncoder && input.hwaccel ? hwEncodeFilterTail(input.hwaccel) : [],
-      audioRelIndex: input.audioStreamIndex,
-      subtitleBurnIn: input.subtitleBurnIn,
-    }),
-  );
+  args.push(...mapArgs);
 
   args.push("-c:v", input.videoCodec ?? "libx264");
   // Live transcoding is a realtime-serving path, not a one-off rip —
@@ -332,8 +239,7 @@ export function buildFfmpegArgs(input: SegmentJobInput): string[] {
   // equivalent options (hwEncodeQualityArgs) — libx264's preset/crf set is
   // rejected by vaapi/qsv/nvenc outright, and just as surely the hw quality
   // flags (-qp/-global_quality/nvenc presets) are rejected by a software
-  // encoder — gated on usingHwEncoder for the same reason as the filter/init
-  // args above.
+  // encoder, which pickVideoEncoder can return with hwaccel still active.
   const hwQuality =
     usingHwEncoder && input.hwaccel ? hwEncodeQualityArgs(input.hwaccel, input.maxVideoBitrateKbps) : null;
   if (hwQuality) args.push(...hwQuality);

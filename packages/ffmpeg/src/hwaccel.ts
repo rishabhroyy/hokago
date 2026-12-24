@@ -47,7 +47,7 @@ export interface HwaccelState {
   available: HwaccelCapability[];
   /** encoder names this ffmpeg build offers (from `ffmpeg -encoders`) */
   encoders: Set<string>;
-  /** filter names this ffmpeg build offers (from `ffmpeg -filters`) — scale_npp gates the nvenc residual path */
+  /** filter names this ffmpeg build offers (from `ffmpeg -filters`), minus the CUDA ones that failed cudaFiltersWork */
   filters: Set<string>;
   /** decoder names this ffmpeg build offers (from `ffmpeg -decoders`) — hevc_cuvid gates 10-bit HEVC decode on nvenc (see hwDecodeArgs) */
   decoders: Set<string>;
@@ -133,7 +133,7 @@ function readEncoders(): Promise<Set<string>> {
   });
 }
 
-/** Filter names offered by this ffmpeg build — e.g. scale_npp, which gates the nvenc residual path. */
+/** Filter names offered by this ffmpeg build — e.g. scale_cuda, which gates the full-GPU nvenc path (filters.ts). */
 function readFilters(): Promise<Set<string>> {
   return new Promise((resolve, reject) => {
     execFile("ffmpeg", ["-hide_banner", "-filters"], { maxBuffer: 4 * 1024 * 1024, timeout: 15_000 }, (err, stdout) => {
@@ -165,6 +165,37 @@ function readDecoders(): Promise<Set<string>> {
         if (match && !match[1]!.startsWith("=")) decoders.add(match[1]!);
       }
       resolve(decoders);
+    });
+  });
+}
+
+/** Creates the CUDA device "cu", so that decoder, uploads and filters share one: overlay_cuda needs both inputs on it. */
+export function cudaDeviceArgs(state: Pick<HwaccelState, "device">): string[] {
+  return ["-init_hw_device", `cuda=cu:${state.device ?? 0}`, "-filter_hw_device", "cu"];
+}
+
+/**
+ * Runs one 10-bit frame and a subtitle through the CUDA filters. A build can
+ * list them on a driver that can't run them, and finding that out during
+ * playback would turn the GPU off for everyone (reportHwFailure). No encode
+ * here, so a busy GPU encoder can't fail the check.
+ */
+function cudaFiltersWork(device: string | null): Promise<boolean> {
+  const args = [
+    "-hide_banner", "-loglevel", "error",
+    ...cudaDeviceArgs({ device }),
+    "-f", "lavfi", "-i", "color=gray:s=320x180",
+    "-f", "lavfi", "-i", "color=white:s=320x180",
+    "-filter_complex",
+    "[0:v]format=p010,hwupload,scale_cuda=w=160:h=-2:format=yuv420p[v];" +
+      "[1:v]format=yuva420p,scale=160:-2,hwupload[s];" +
+      "[v][s]overlay_cuda,hwdownload,format=yuv420p[out]",
+    "-map", "[out]", "-frames:v", "1", "-f", "null", "-",
+  ];
+  return new Promise((resolve) => {
+    execFile("ffmpeg", args, { timeout: 15_000 }, (err) => {
+      if (err) console.warn(`hwaccel: CUDA filters failed their check, using CPU filters instead (${err.message.slice(-300)})`);
+      resolve(!err);
     });
   });
 }
@@ -240,6 +271,12 @@ async function detect(): Promise<HwaccelState> {
     }
   }
 
+  // The cast undoes narrowing: TypeScript doesn't see pickFrom assign `method`.
+  if ((method as HwaccelRequest) === "nvenc" && filters.has("scale_cuda") && !(await cudaFiltersWork(device))) {
+    filters.delete("scale_cuda");
+    filters.delete("overlay_cuda");
+  }
+
   return { requested, method, device, available: capabilities, encoders, filters, decoders, disabledAfterFailure: false, note };
 }
 
@@ -300,8 +337,13 @@ export function isHighBitDepth(source: VideoSource): boolean {
  * nv12 buffer without converting them (n7.1 hwcontext_cuda.c,
  * cuda_transfer_data). hevc_cuvid outputs honest P010 in system memory instead.
  * Without it, and for other codecs, no flags: software decode.
+ *
+ * AV1 is always decoded in software (dav1d). `-hwaccel` makes ffmpeg pick its
+ * hardware-only AV1 decoder, which fails outright on GPUs without AV1 support,
+ * the P620 included.
  */
 export function hwDecodeArgs(state: HwaccelState, source: VideoSource): string[] {
+  if (source.codec === "av1") return [];
   switch (state.method) {
     case "nvenc":
       if (!isHighBitDepth(source)) return ["-hwaccel", "cuda", "-hwaccel_output_format", "nv12"];

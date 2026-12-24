@@ -2,9 +2,9 @@
 // not a realtime-serving path like live transcoding: quality over the speed
 // settings buildFfmpegArgs in hls.ts uses.
 
-import { cpuVideoFilters, videoMapArgs, type SubtitleBurnIn } from "./filters.js";
+import { videoPipeline, type SubtitleBurnIn } from "./filters.js";
 import type { SourceHdr } from "./hdr.js";
-import { hwDecodeArgs, hwEncodeFilterTail, hwEncodeInitArgs, hwEncodeQualityArgs, type HwaccelState } from "./hwaccel.js";
+import { hwEncodeQualityArgs, type HwaccelState } from "./hwaccel.js";
 
 export interface DownloadEncodeInput {
   inputPath: string;
@@ -25,6 +25,9 @@ export interface DownloadEncodeInput {
   /** Source video codec + bit depth — picks the decoder (hwDecodeArgs). */
   sourceVideoCodec?: string | null;
   bitDepth?: number | null;
+  /** Source frame size: places a burned-in subtitle. */
+  sourceWidth?: number | null;
+  sourceHeight?: number | null;
   /** Set for an HDR source: it gets tone-mapped, since the output is always SDR. */
   hdr?: SourceHdr | null;
 }
@@ -37,21 +40,8 @@ export interface DownloadEncodeInput {
  */
 export function buildDownloadArgs(input: DownloadEncodeInput): string[] {
   const args: string[] = ["-y", "-hide_banner", "-loglevel", "error"];
-  if (input.hwaccel) {
-    args.push(...hwEncodeInitArgs(input.hwaccel));
-    args.push(...hwDecodeArgs(input.hwaccel, { codec: input.sourceVideoCodec ?? null, bitDepth: input.bitDepth ?? null }));
-  }
-  args.push("-i", input.inputPath);
-
-  args.push(
-    ...videoMapArgs({
-      inputPath: input.inputPath,
-      filters: cpuVideoFilters(input),
-      hwTail: input.hwaccel ? hwEncodeFilterTail(input.hwaccel) : [],
-      audioRelIndex: input.audioRelIndex,
-      subtitleBurnIn: input.subtitleBurnIn,
-    }),
-  );
+  const { inputArgs, mapArgs } = videoPipeline(input);
+  args.push(...inputArgs, "-i", input.inputPath, ...mapArgs);
 
   // Downloads are quality-first: hw encoders get their equivalent options
   // (hwEncodeQualityArgs defaults) — a one-off encode can afford the slower

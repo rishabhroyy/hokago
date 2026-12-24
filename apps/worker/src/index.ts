@@ -562,7 +562,7 @@ async function processDownload(job: Job<DownloadJobData>): Promise<void> {
       const videoStream = await db.mediaStream.findFirst({
         where: { mediaFileId: mediaFile.id, type: "VIDEO" },
         orderBy: { streamIndex: "asc" },
-        select: { codec: true, bitDepth: true, hdrMeta: true },
+        select: { codec: true, bitDepth: true, width: true, height: true, hdrMeta: true },
       });
       // ffmpeg's `0:a:N` counts audio streams only — convert the absolute index.
       const audioRelIndex =
@@ -584,6 +584,8 @@ async function processDownload(job: Job<DownloadJobData>): Promise<void> {
           audioRelIndex,
           sourceVideoCodec: videoStream?.codec ?? null,
           bitDepth: videoStream?.bitDepth ?? null,
+          sourceWidth: videoStream?.width ?? null,
+          sourceHeight: videoStream?.height ?? null,
           hdr: sourceHdr(videoStream?.hdrMeta),
         });
       const gpuSlot = hwInUse() ? await acquireGpuSlot(DOWNLOAD_GPU_WAIT_MS, "background") : null;

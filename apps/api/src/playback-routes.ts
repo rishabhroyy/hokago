@@ -54,6 +54,8 @@ interface LiveSession {
     bitrateKbps: number | null;
     videoCodec: string | null;
     bitDepth: number | null;
+    width: number | null;
+    height: number | null;
     hdr: SourceHdr | null;
   };
   method: "DIRECT_STREAM" | "REMUX" | "TRANSCODE";
@@ -898,6 +900,8 @@ async function restartTranscode(
           videoCodec: pickVideoEncoder(profile.supportedVideoCodecs, effectiveHwaccel),
           sourceVideoCodec: live.mediaFile.videoCodec,
           bitDepth: live.mediaFile.bitDepth,
+          sourceWidth: live.mediaFile.width,
+          sourceHeight: live.mediaFile.height,
           audioCodec: pickAudioEncoder(profile.supportedAudioCodecs),
           audioStreamIndex: live.audioStreamIndex,
           maxWidth: profile.maxWidth,
@@ -1155,6 +1159,8 @@ export async function registerPlaybackRoutes(app: ZodFastifyInstance): Promise<v
           videoCodec: pickVideoEncoder(profile.supportedVideoCodecs, hwaccel),
           sourceVideoCodec: candidate.input.videoCodec,
           bitDepth: candidate.input.bitDepth,
+          sourceWidth: candidate.input.width,
+          sourceHeight: candidate.input.height,
           hdr: candidate.input.hdr,
           audioCodec: pickAudioEncoder(profile.supportedAudioCodecs),
           audioStreamIndex: audioIndex,
@@ -1211,6 +1217,8 @@ export async function registerPlaybackRoutes(app: ZodFastifyInstance): Promise<v
         bitrateKbps: candidate.bitrateKbps,
         videoCodec: candidate.input.videoCodec,
         bitDepth: candidate.input.bitDepth,
+        width: candidate.input.width,
+        height: candidate.input.height,
         hdr: candidate.input.hdr,
       },
       method: decision.method,
@@ -1850,6 +1858,8 @@ export async function registerPlaybackRoutes(app: ZodFastifyInstance): Promise<v
                   videoCodec: pickVideoEncoder(newProfile.supportedVideoCodecs, hwaccel),
                   sourceVideoCodec: candidate.input.videoCodec,
                   bitDepth: candidate.input.bitDepth,
+                  sourceWidth: candidate.input.width,
+                  sourceHeight: candidate.input.height,
                   hdr: candidate.input.hdr,
                   audioCodec: pickAudioEncoder(newProfile.supportedAudioCodecs),
                   audioStreamIndex: candidate.relativeAudioIndex,
@@ -1919,6 +1929,8 @@ export async function registerPlaybackRoutes(app: ZodFastifyInstance): Promise<v
               bitrateKbps: candidate.bitrateKbps,
               videoCodec: candidate.input.videoCodec,
               bitDepth: candidate.input.bitDepth,
+              width: candidate.input.width,
+              height: candidate.input.height,
               hdr: candidate.input.hdr,
             },
             method: newMethod,

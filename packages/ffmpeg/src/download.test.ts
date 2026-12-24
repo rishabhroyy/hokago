@@ -10,7 +10,7 @@ const nvenc: HwaccelState = {
   device: "0",
   available: [{ method: "nvenc", device: "0" }],
   encoders: new Set(["h264_nvenc"]),
-  filters: new Set(["scale_npp"]),
+  filters: new Set(["scale_cuda", "overlay_cuda"]),
   decoders: new Set(["hevc_cuvid"]),
   disabledAfterFailure: false,
   note: null,
@@ -38,6 +38,7 @@ test("8-bit sources keep the generic cuda hwaccel decode", () => {
   const args = buildDownloadArgs({ ...base, sourceVideoCodec: "hevc", bitDepth: 8 });
   assert.equal(args[args.indexOf("-hwaccel") + 1], "cuda");
   assert.equal(args.includes("hevc_cuvid"), false);
+  assert.match(args[args.indexOf("-vf") + 1]!, /^format=nv12\|cuda,hwupload,scale_cuda=/);
 });
 
 test("maps the chosen audio track (relative among audio streams), first by default", () => {
@@ -49,7 +50,7 @@ test("maps the chosen audio track (relative among audio streams), first by defau
 test("bitmap burn-in overlays the subtitle stream by its subtitle-relative index, nvenc 10-bit path included", () => {
   const args = buildDownloadArgs({ ...base, sourceVideoCodec: "hevc", bitDepth: 10, subtitleBurnIn: { streamIndex: 1, bitmap: true } });
   const graph = args[args.indexOf("-filter_complex") + 1]!;
-  assert.match(graph, /\[0:s:1\]overlay\[vout\]$/);
+  assert.match(graph, /\[0:s:1\].*overlay_cuda=y=H-h\[vout\]$/);
   assert.equal(args[args.indexOf("hevc_cuvid") - 1], "-c:v");
   assert.equal(encoder(args), "h264_nvenc");
 });

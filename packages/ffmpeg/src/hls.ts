@@ -1,5 +1,7 @@
 import path from "node:path";
 
+import { cpuVideoFilters, videoMapArgs, type SubtitleBurnIn } from "./filters.js";
+import type { SourceHdr } from "./hdr.js";
 import {
   hwDecodeArgs,
   hwEncodeFilterTail,
@@ -157,14 +159,10 @@ export interface SegmentJobInput {
   maxWidth?: number;
   maxHeight?: number;
   maxVideoBitrateKbps?: number;
- /** gate with needsToneMap before setting; only meaningful for TRANSCODE (real re-encode, same honest limitation as force_key_frames below). */
-  toneMap?: boolean;
-  /**
- * — a selected subtitle track that requires burn-in. `bitmap: true`
-   * for PGS/VOBSUB/DVBSUB: decoded and composited via `overlay`. `false` for
-   * text formats (ASS/SSA/SRT/VTT): rendered via libass's `subtitles` filter.
-   */
-  subtitleBurnIn?: { streamIndex: number; bitmap: boolean };
+  /** Set for an HDR source: it gets tone-mapped, since the output is always SDR. */
+  hdr?: SourceHdr | null;
+  /** A selected subtitle track that requires burn-in. */
+  subtitleBurnIn?: SubtitleBurnIn;
   /**
    * Resolved hardware acceleration state — when active, the decode runs on
    * the GPU, frames are downloaded to system memory (the CPU filter chain
@@ -179,24 +177,6 @@ export interface SegmentJobInput {
   sourceVideoCodec?: string | null;
   /** Source bit depth — picks the decoder too. */
   bitDepth?: number | null;
-}
-
-// — naive PQ/Rec.2020 -> SDR reads grey and foggy. Convert to
-// scene-linear light, regrade into bt709 primaries, apply the actual tone
-// curve, convert back to a display-referred bt709 signal.
-const TONE_MAP_FILTERS = [
-  "zscale=t=linear:npl=100",
-  "format=gbrpf32le",
-  "zscale=p=bt709",
-  "tonemap=hable:desat=0",
-  "zscale=t=bt709:m=bt709:r=tv",
-  "format=yuv420p",
-];
-
-// ffmpeg filter option values split on ':' and quote on "'" — escape both so
-// a real filesystem path survives being embedded inside a filtergraph string.
-function escapeFilterPath(p: string): string {
-  return p.replace(/\\/g, "\\\\").replace(/:/g, "\\:").replace(/'/g, "\\'");
 }
 
 /**
@@ -265,13 +245,12 @@ export function buildFfmpegArgs(input: SegmentJobInput): string[] {
     // on the filter actually being present so such builds ride the nv12-
     // download path (CPU scale + nvenc encode) instead.
     input.hwaccel.filters.has("scale_npp") &&
-    !input.toneMap &&
+    !input.hdr &&
     !input.subtitleBurnIn;
   // scale_npp only takes 8-bit CUDA frames, and 10-bit sources can't be
   // decoded straight to them (see hwDecodeArgs). Those are decoded to system
   // memory, converted to nv12 there and uploaded.
   const uploadToGpu = gpuResidentNvenc && isHighBitDepth(source);
-  const audioMap = `0:a:${input.audioStreamIndex ?? 0}?`;
   const args: string[] = ["-y", "-hide_banner", "-loglevel", "error"];
   // hw init devices first (the named device the upload filters reference),
   // then the hw decode flags that also carry the -i argument. nvenc needs no
@@ -314,47 +293,36 @@ export function buildFfmpegArgs(input: SegmentJobInput): string[] {
   } else if (accurateSeekSeconds <= 0.1 && input.fastSeekMs === undefined) args.push("-ss", "0.1");
   else args.push("-ss", String(accurateSeekSeconds));
 
-  const videoFilters: string[] = [];
-  if (input.toneMap) videoFilters.push(...TONE_MAP_FILTERS);
-  if (uploadToGpu) videoFilters.push("format=nv12", "hwupload_cuda");
+  let videoFilters: string[];
   if (gpuResidentNvenc) {
-    // Same min() semantics as the CPU scale below, evaluated in the GPU
-    // device context instead. Odd-dimension sources fail here and ride the
-    // hw→CPU fallback; every real-world resolution is even. The w/h
-    // expressions resolve once at init (eval=init default). No cap (the
-    // common full-quality case) falls back to a no-op iw/ih passthrough
-    // instead of requiring a resize — a real resize was never the point of
-    // this branch, only staying GPU-resident is.
+    // Same min() semantics as the CPU scale, evaluated in the GPU device
+    // context instead. Odd-dimension sources fail here and ride the hw→CPU
+    // fallback; every real-world resolution is even. The w/h expressions
+    // resolve once at init (eval=init default). No cap (the common
+    // full-quality case) falls back to a no-op iw/ih passthrough instead of
+    // requiring a resize — a real resize was never the point of this branch,
+    // only staying GPU-resident is.
     const scaleW = input.maxWidth !== undefined ? `min(${input.maxWidth},iw)` : "iw";
     const scaleH = input.maxHeight !== undefined ? `min(${input.maxHeight},ih)` : "ih";
-    videoFilters.push(`scale_npp=w='${scaleW}':h='${scaleH}':format=nv12`);
-  } else if (input.maxWidth !== undefined || input.maxHeight !== undefined) {
-    videoFilters.push(`scale='min(${input.maxWidth ?? -2},iw)':'min(${input.maxHeight ?? -2},ih)'`);
-  }
-  // Browsers can't decode high-bit-depth h264 — scale preserves the input
-  // pix_fmt, so a 10-bit source (HEVC Main 10) would come out as h264 High
-  // 10 and every MSE append would be rejected. Force 8-bit 4:2:0. Skipped on
-  // the residual nvenc path: frames are already nv12 there, and `format` can't
-  // touch CUDA frames anyway.
-  if (!gpuResidentNvenc) videoFilters.push("format=yuv420p");
-  // hw encoders take hw-frames (vaapi/qsv): upload the filtered CPU frames
-  // at the end of the chain. nvenc accepts system frames — no tail. Gated on
-  // usingHwEncoder, not just input.hwaccel — see the comment at the top of
-  // this function.
-  const hwTail = usingHwEncoder && input.hwaccel ? hwEncodeFilterTail(input.hwaccel) : [];
-  if (hwTail.length > 0) videoFilters.push(...hwTail);
-
-  if (input.subtitleBurnIn) {
-    const { streamIndex, bitmap } = input.subtitleBurnIn;
-    const preChain = videoFilters.length > 0 ? videoFilters.join(",") : "null";
-    const graph = bitmap
-      ? `[0:v]${preChain}[vpre];[vpre][0:s:${streamIndex}]overlay${hwTail.length > 0 ? "," + hwTail.join(",") : ""}[vout]`
-      : `[0:v]${preChain},subtitles=${escapeFilterPath(input.inputPath)}:si=${streamIndex}${hwTail.length > 0 ? "," + hwTail.join(",") : ""}[vout]`;
-    args.push("-filter_complex", graph, "-map", "[vout]", "-map", audioMap);
+    videoFilters = [
+      ...(uploadToGpu ? ["format=nv12", "hwupload_cuda"] : []),
+      `scale_npp=w='${scaleW}':h='${scaleH}':format=nv12`,
+    ];
   } else {
-    args.push("-map", "0:v:0", "-map", audioMap);
-    if (videoFilters.length > 0) args.push("-vf", videoFilters.join(","));
+    videoFilters = cpuVideoFilters(input);
   }
+  args.push(
+    ...videoMapArgs({
+      inputPath: input.inputPath,
+      filters: videoFilters,
+      // vaapi/qsv encoders take hw frames; nvenc accepts system ones (no tail).
+      // Gated on usingHwEncoder, not just input.hwaccel — see the comment at
+      // the top of this function.
+      hwTail: usingHwEncoder && input.hwaccel ? hwEncodeFilterTail(input.hwaccel) : [],
+      audioRelIndex: input.audioStreamIndex,
+      subtitleBurnIn: input.subtitleBurnIn,
+    }),
+  );
 
   args.push("-c:v", input.videoCodec ?? "libx264");
   // Live transcoding is a realtime-serving path, not a one-off rip —

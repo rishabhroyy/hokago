@@ -44,7 +44,7 @@ export interface HdrContentLightLevel {
   maxAverage: number | null;
 }
 
-/** Gate for the tone-map chain: present only for PQ/HLG streams, null (and skipped) for SDR. */
+/** Present for PQ/HLG streams and Dolby Vision without a fallback layer, null for SDR. Read back via sourceHdr() in @hokago/ffmpeg/hdr. */
 export interface HdrMeta {
   colorPrimaries: string | null;
   transfer: string | null;
@@ -52,6 +52,12 @@ export interface HdrMeta {
   masteringDisplay: HdrMasteringDisplay | null;
   contentLightLevel: HdrContentLightLevel | null;
   dv?: boolean;
+  /**
+   * Dolby Vision's base-layer compatibility: 0 = none (profile 5), 1 = HDR10,
+   * 4 = HLG, 6 = HDR10 (Blu-ray). Null = not Dolby Vision. Rows from before
+   * this was recorded lack the key; the rescan gate probes those again.
+   */
+  dvCompatId: number | null;
 }
 
 export interface ProbedStream {
@@ -84,7 +90,7 @@ export interface ProbeResult {
   streams: ProbedStream[];
 }
 
-interface FfprobeStream {
+export interface FfprobeStream {
   index: number;
   codec_name?: string;
   codec_type?: string;
@@ -101,6 +107,7 @@ interface FfprobeStream {
   color_transfer?: string;
   color_space?: string;
   codec_tag_string?: string;
+  side_data_list?: { side_data_type?: string; dv_bl_signal_compatibility_id?: number }[];
 }
 
 interface FfprobeOutput {
@@ -113,7 +120,7 @@ interface FfprobeOutput {
   streams?: FfprobeStream[];
 }
 
-interface FfprobeSideData {
+export interface FfprobeSideData {
   side_data_type?: string;
   red_x?: string;
   red_y?: string;
@@ -135,7 +142,7 @@ interface FfprobeFramesOutput {
 
 // PQ (HDR10/HDR10+/Dolby Vision base layer) and HLG transfer characteristics.
 // Anything else (bt709, smpte170m, ...) is SDR and must skip the tone-map
-// chain entirely — this set is the gate.
+// chain, except Dolby Vision without a fallback layer (see buildHdrMeta).
 const HDR_TRANSFER_CHARACTERISTICS = new Set(["smpte2084", "arib-std-b67"]);
 
 function parseFraction(s: string | undefined): number | null {
@@ -193,15 +200,23 @@ async function probeHdrSideData(filePath: string, hasVideo: boolean): Promise<Ma
   return result;
 }
 
-function buildHdrMeta(stream: FfprobeStream, sideData: FfprobeSideData[]): HdrMeta | null {
+/** The stream's Dolby Vision compatibility id, null when it isn't Dolby Vision. */
+function dolbyVisionCompatId(stream: FfprobeStream): number | null {
+  const config = stream.side_data_list?.find((sd) => sd.side_data_type === "DOVI configuration record");
+  if (config) return config.dv_bl_signal_compatibility_id ?? 0;
+  // Tagged as Dolby Vision without saying which kind: assume no fallback layer.
+  return /^dv(h|a)[e1]/.test(stream.codec_tag_string ?? "") ? 0 : null;
+}
+
+export function buildHdrMeta(stream: FfprobeStream, sideData: FfprobeSideData[]): HdrMeta | null {
   const transfer = stream.color_transfer ?? null;
-  if (!transfer || !HDR_TRANSFER_CHARACTERISTICS.has(transfer)) return null;
+  const dvCompatId = dolbyVisionCompatId(stream);
+  // Dolby Vision without a fallback layer is HDR even though its base layer is
+  // often untagged. Left as null it would be served as plain 10-bit SDR.
+  if (dvCompatId !== 0 && (!transfer || !HDR_TRANSFER_CHARACTERISTICS.has(transfer))) return null;
 
   const mastering = sideData.find((sd) => sd.side_data_type === "Mastering display metadata");
   const cll = sideData.find((sd) => sd.side_data_type === "Content light level metadata");
-  const dv =
-    sideData.some((sd) => sd.side_data_type?.includes("DOVI")) ||
-    /^dv(h|a)[e1]/.test(stream.codec_tag_string ?? "");
 
   const masteringDisplay: HdrMasteringDisplay | null = mastering
     ? {
@@ -228,13 +243,9 @@ function buildHdrMeta(stream: FfprobeStream, sideData: FfprobeSideData[]): HdrMe
     matrix: stream.color_space ?? null,
     masteringDisplay,
     contentLightLevel,
-    ...(dv ? { dv: true } : {}),
+    ...(dvCompatId !== null ? { dv: true } : {}),
+    dvCompatId,
   };
-}
-
-/** Pure gate for the tone-map chain — SDR (hdrMeta null) skips it entirely. */
-export function needsToneMap(hdrMeta: HdrMeta | null): boolean {
-  return hdrMeta !== null;
 }
 
 // ── MP4 track-name fallback ──────────────────────────────────────────────

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { buildFfmpegArgs, buildM3u8, segmentCount, segmentForPosition, type SegmentJobInput } from "./hls.js";
+import type { SourceHdr } from "./hdr.js";
 import type { HwaccelState } from "./hwaccel.js";
 
 const nvencHwaccel: HwaccelState = {
@@ -29,9 +30,9 @@ const baseInput: SegmentJobInput = {
   audioCodec: "aac",
   maxWidth: 1920,
   maxHeight: 1080,
-  toneMap: false,
 };
 
+const pq: SourceHdr = { transfer: "smpte2084", passthrough: true };
 const videoEncoder = (args: string[]) => args[args.lastIndexOf("-c:v") + 1];
 /** Everything before -i that picks a decoder. */
 const decoderArgs = (args: string[]) => args.slice(args.indexOf("error") + 1, args.indexOf("-i"));
@@ -46,10 +47,10 @@ test("10-bit HEVC on nvenc, plain: hevc_cuvid decode, then uploaded for GPU scal
 });
 
 test("10-bit HEVC on nvenc with tone mapping: hevc_cuvid decode, CPU filters, nvenc encode", () => {
-  const args = buildFfmpegArgs({ ...baseInput, toneMap: true });
+  const args = buildFfmpegArgs({ ...baseInput, hdr: pq });
   assert.deepEqual(decoderArgs(args), ["-c:v", "hevc_cuvid"]);
   const vf = args[args.indexOf("-vf") + 1]!;
-  assert.match(vf, /^zscale=/);
+  assert.match(vf, /^scale=.*,setparams=.*tonemap=/);
   // Reducing to 8-bit before the tone map would band.
   assert.equal(vf.includes("nv12"), false);
   assert.equal(videoEncoder(args), "h264_nvenc");
@@ -64,7 +65,7 @@ test("10-bit HEVC on nvenc with bitmap burn-in: hevc_cuvid decode, CPU overlay, 
 
 // --enable-cuvid and --enable-nvenc are independent configure flags.
 test("10-bit HEVC without hevc_cuvid in the build: software decode, still nvenc encode", () => {
-  for (const extra of [{}, { toneMap: true }, { subtitleBurnIn: { streamIndex: 0, bitmap: true } }]) {
+  for (const extra of [{}, { hdr: pq }, { subtitleBurnIn: { streamIndex: 0, bitmap: true } }]) {
     const args = buildFfmpegArgs({ ...baseInput, ...extra, hwaccel: { ...nvencHwaccel, decoders: new Set() } });
     assert.deepEqual(decoderArgs(args), []);
     assert.equal(videoEncoder(args), "h264_nvenc");
@@ -87,7 +88,7 @@ test("8-bit HEVC on nvenc keeps frames on the GPU from decode to encode", () => 
 });
 
 test("a software encoder picked by the caller is left alone", () => {
-  const args = buildFfmpegArgs({ ...baseInput, toneMap: true, videoCodec: "libx265" });
+  const args = buildFfmpegArgs({ ...baseInput, hdr: pq, videoCodec: "libx265" });
   assert.equal(videoEncoder(args), "libx265");
   assert.equal(args[args.indexOf("-crf") + 1], "23");
 });
@@ -105,6 +106,16 @@ test("a software encode gets neither nvenc's rate control nor -forced-idr", () =
   assert.equal(args[args.indexOf("-crf") + 1], "23");
   assert.equal(args.includes("-cq"), false);
   assert.equal(args.includes("-forced-idr"), false);
+});
+
+// The trap: an HDR-capable client still gets an 8-bit SDR encode when quality is
+// lowered or subtitles are burned in. `passthrough` must not switch tone mapping off.
+test("an HDR source is tone-mapped even when the client could show it as is", () => {
+  for (const extra of [{}, { maxWidth: 1280, maxHeight: 720 }, { subtitleBurnIn: { streamIndex: 0, bitmap: true } }]) {
+    const args = buildFfmpegArgs({ ...baseInput, ...extra, hdr: pq });
+    assert.match(args.join(" "), /tonemap=hable.*format=yuv420p/);
+  }
+  assert.equal(buildFfmpegArgs(baseInput).join(" ").includes("tonemap"), false);
 });
 
 test("buildM3u8 still produces a sane playlist (sanity check, unrelated to this fix)", () => {

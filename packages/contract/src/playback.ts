@@ -12,6 +12,7 @@ export const DeviceProfile = z.object({
   maxVideoBitrateKbps: z.number().optional(),
   maxWidth: z.number().optional(),
   maxHeight: z.number().optional(),
+  /** Decodes HEVC Main10 in both PQ and HLG, on an HDR display. */
   supportsHdr: z.boolean().optional(),
   subtitleMode: z.enum(["none", "external", "burn"]),
   enableDirectPlay: z.boolean().optional(),

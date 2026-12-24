@@ -2,6 +2,8 @@
 // not a realtime-serving path like live transcoding: quality over the speed
 // settings buildFfmpegArgs in hls.ts uses.
 
+import { cpuVideoFilters, videoMapArgs, type SubtitleBurnIn } from "./filters.js";
+import type { SourceHdr } from "./hdr.js";
 import { hwDecodeArgs, hwEncodeFilterTail, hwEncodeInitArgs, hwEncodeQualityArgs, type HwaccelState } from "./hwaccel.js";
 
 export interface DownloadEncodeInput {
@@ -13,7 +15,7 @@ export interface DownloadEncodeInput {
   /** A selected bitmap/text subtitle track to burn in (bitmap tracks are the
    *  only way they're available offline — original-variant downloads reject
    *  them at creation instead). */
-  subtitleBurnIn?: { streamIndex: number; bitmap: boolean };
+  subtitleBurnIn?: SubtitleBurnIn;
   /** Resolved hardware acceleration state — same contract as hls.ts's. */
   hwaccel?: HwaccelState;
   /** Output video encoder — defaults to libx264; pickVideoEncoder selects the hw encoder when hwaccel is active. */
@@ -23,12 +25,8 @@ export interface DownloadEncodeInput {
   /** Source video codec + bit depth — picks the decoder (hwDecodeArgs). */
   sourceVideoCodec?: string | null;
   bitDepth?: number | null;
-}
-
-// ffmpeg filter option values split on ':' and quote on "'" — escape both so
-// a real filesystem path survives being embedded inside a filtergraph string.
-function escapeFilterPath(p: string): string {
-  return p.replace(/\\/g, "\\\\").replace(/:/g, "\\:").replace(/'/g, "\\'");
+  /** Set for an HDR source: it gets tone-mapped, since the output is always SDR. */
+  hdr?: SourceHdr | null;
 }
 
 /**
@@ -45,28 +43,15 @@ export function buildDownloadArgs(input: DownloadEncodeInput): string[] {
   }
   args.push("-i", input.inputPath);
 
-  const videoFilters: string[] = [];
-  if (input.maxHeight) {
-    videoFilters.push(`scale='min(-2,iw)':'min(${input.maxHeight},ih)'`);
-  }
-  // Force 8-bit 4:2:0 — a 10-bit HEVC source would otherwise come out as
-  // 10-bit h264 that many decoders reject.
-  videoFilters.push("format=yuv420p");
-  const hwTail = input.hwaccel ? hwEncodeFilterTail(input.hwaccel) : [];
-  if (hwTail.length > 0) videoFilters.push(...hwTail);
-
-  const audioMap = `0:a:${input.audioRelIndex ?? 0}?`;
-  if (input.subtitleBurnIn) {
-    const { streamIndex, bitmap } = input.subtitleBurnIn;
-    const preChain = videoFilters.length > 0 ? videoFilters.join(",") : "null";
-    const graph = bitmap
-      ? `[0:v]${preChain}[vpre];[vpre][0:s:${streamIndex}]overlay${hwTail.length > 0 ? "," + hwTail.join(",") : ""}[vout]`
-      : `[0:v]${preChain},subtitles=${escapeFilterPath(input.inputPath)}:si=${streamIndex}${hwTail.length > 0 ? "," + hwTail.join(",") : ""}[vout]`;
-    args.push("-filter_complex", graph, "-map", "[vout]", "-map", audioMap);
-  } else {
-    args.push("-map", "0:v:0", "-map", audioMap);
-    if (videoFilters.length > 0) args.push("-vf", videoFilters.join(","));
-  }
+  args.push(
+    ...videoMapArgs({
+      inputPath: input.inputPath,
+      filters: cpuVideoFilters(input),
+      hwTail: input.hwaccel ? hwEncodeFilterTail(input.hwaccel) : [],
+      audioRelIndex: input.audioRelIndex,
+      subtitleBurnIn: input.subtitleBurnIn,
+    }),
+  );
 
   // Downloads are quality-first: hw encoders get their equivalent options
   // (hwEncodeQualityArgs defaults) — a one-off encode can afford the slower

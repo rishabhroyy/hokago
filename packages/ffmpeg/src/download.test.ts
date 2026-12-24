@@ -59,3 +59,14 @@ test("nvenc downloads use the shared quality target, without the HLS-only -force
   assert.match(args.join(" "), /-preset p5 -rc vbr -cq 23 -b:v 0/);
   assert.equal(args.includes("-forced-idr"), false);
 });
+
+test("HDR downloads are tone-mapped, 10-bit until after the tone map", () => {
+  const args = buildDownloadArgs({
+    ...base,
+    sourceVideoCodec: "hevc",
+    bitDepth: 10,
+    hdr: { transfer: "smpte2084", passthrough: true },
+  });
+  assert.ok(args.includes("hevc_cuvid"));
+  assert.match(args[args.indexOf("-vf") + 1]!, /^scale=.*tonemap=hable.*format=yuv420p$/);
+});

@@ -30,7 +30,7 @@ import type {
 import type { SubtitleTrackInfo, AudioTrackInfo, FontDescriptor as FontInfo, MediaFileTrickplayResponse as TrickplayIndex } from "@hokago/contract/media-files";
 import type { WatchPartyResponse } from "@hokago/contract/watch-party";
 import { api } from "./api-client";
-import { BROWSER_DEVICE_PROFILE } from "./device-profile";
+import { BROWSER_DEVICE_PROFILE, currentDeviceProfile } from "./device-profile";
 import { getPrimaryProfile } from "./profile";
 import { clearDetailCache, fetchMediaItemDetail, keepDetailOffline } from "./browse-api";
 import { paths, useRouter } from "./router";
@@ -962,13 +962,14 @@ export function WatchPage({ mediaFileId }: { mediaFileId: string }) {
           .catch(() => undefined);
         burnUsed = tracks ? (burnInTrack(tracks.subtitles, prefs.subtitle)?.id ?? null) : null;
       }
+      const deviceProfile = { ...(await currentDeviceProfile()), ...qualityCaps };
       for (let attempt = 0; ; attempt++) {
         const { data, response } = await api.POST("/playback/start", {
           body: {
             profileId,
             mediaItemId,
             mediaFileId,
-            deviceProfile: qualityCaps ? { ...BROWSER_DEVICE_PROFILE, ...qualityCaps } : BROWSER_DEVICE_PROFILE,
+            deviceProfile,
             // Honor the remembered audio track from the very first frame —
             // the server uses it for both the codec decision and the muxed
             // track. undefined leaves the file's default in charge.

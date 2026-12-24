@@ -19,7 +19,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "node --import tsx --test src/**/*.test.ts",
+    "test": "node --import tsx --test 'src/**/*.test.ts'",
     "scan": "tsx scripts/scan.ts",
     "seed:anime": "tsx scripts/seed-anime.ts",
     "episode-titles": "tsx scripts/refresh-episode-titles.ts"

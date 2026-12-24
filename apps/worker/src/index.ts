@@ -40,6 +40,7 @@ import { setArtworkHwaccel } from "@hokago/scanner/generate-art";
 import { buildDownloadArgs } from "@hokago/ffmpeg/download";
 import { pickVideoEncoder } from "@hokago/ffmpeg/device-profile";
 import { spawnFfmpeg } from "@hokago/ffmpeg/spawn";
+import { sourceHdr } from "@hokago/ffmpeg/hdr";
 import { getHwaccel, hwActive, reportHwFailure, type HwaccelState } from "@hokago/ffmpeg/hwaccel";
 import { AniListProvider, JikanProvider, TvMazeProvider, WikipediaProvider, WikidataBridge, findExistingSeries, resolveQueryCanonical, resolveQueryExternalIds } from "@hokago/providers";
 import type { MetadataProvider } from "@hokago/metadata";
@@ -555,7 +556,7 @@ async function processDownload(job: Job<DownloadJobData>): Promise<void> {
       const videoStream = await db.mediaStream.findFirst({
         where: { mediaFileId: mediaFile.id, type: "VIDEO" },
         orderBy: { streamIndex: "asc" },
-        select: { codec: true, bitDepth: true },
+        select: { codec: true, bitDepth: true, hdrMeta: true },
       });
       // ffmpeg's `0:a:N` counts audio streams only — convert the absolute index.
       const audioRelIndex =
@@ -577,6 +578,7 @@ async function processDownload(job: Job<DownloadJobData>): Promise<void> {
           audioRelIndex,
           sourceVideoCodec: videoStream?.codec ?? null,
           bitDepth: videoStream?.bitDepth ?? null,
+          hdr: sourceHdr(videoStream?.hdrMeta),
         });
       try {
         // Offline encodes are quality-first: same encoder selection as live

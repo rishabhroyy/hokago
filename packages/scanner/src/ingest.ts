@@ -841,6 +841,15 @@ export async function ingestLibrary(
       _count: { select: { streams: true, subtitleTracks: true } },
     },
   });
+  // HDR streams probed before dvCompatId was recorded: they can't play as HDR
+  // until it's known whether they are Dolby Vision without a fallback layer.
+  const hdrStreams = await db.mediaStream.findMany({
+    where: { type: "VIDEO", hdrMeta: { not: Prisma.AnyNull }, mediaFile: { mediaItem: { libraryId } } },
+    select: { mediaFileId: true, hdrMeta: true },
+  });
+  const staleHdrFileIds = new Set(
+    hdrStreams.filter((s) => !("dvCompatId" in (s.hdrMeta as object))).map((s) => s.mediaFileId),
+  );
   const storedByPath = new Map(storedRows.map((r) => [r.path, r]));
   // inode 0 means the filesystem doesn't report real inodes (SMB/some network
   // mounts) — every file shares it, so matching on it would attach this file
@@ -872,6 +881,7 @@ export async function ingestLibrary(
     if (row.probeFailed) return true;
     if (row._count.streams === 0) return true;
     if (MP4_MOV_CONTAINER === row.container && row._count.subtitleTracks === 0) return true;
+    if (staleHdrFileIds.has(row.id)) return true;
     return false;
   });
   const probeResults = await mapLimit(needsProbe, PROBE_CONCURRENCY, (f) => probeFile(f.path));

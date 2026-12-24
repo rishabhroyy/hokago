@@ -15,9 +15,9 @@ import {
   normalizeContainer,
   pickVideoEncoder,
   pickAudioEncoder,
-  needsToneMap,
   HLS_SEGMENT_SECONDS,
 } from "@hokago/ffmpeg/device-profile";
+import { sourceHdr, type SourceHdr } from "@hokago/ffmpeg/hdr";
 import { buildM3u8, buildTruncatedM3u8, buildFfmpegArgs, segmentForPosition } from "@hokago/ffmpeg/hls";
 import { keyframeAtOrBeforeMs } from "@hokago/ffmpeg/keyframe";
 import { buildRemuxArgs, buildResumeInput, patchRemuxMehd } from "@hokago/ffmpeg/remux";
@@ -48,7 +48,14 @@ function transcodeDir(sessionId: string): string {
 interface LiveSession {
   transcode: RunningTranscode;
   outDir: string;
-  mediaFile: { path: string; durationMs: number; bitrateKbps: number | null; videoCodec: string | null; bitDepth: number | null };
+  mediaFile: {
+    path: string;
+    durationMs: number;
+    bitrateKbps: number | null;
+    videoCodec: string | null;
+    bitDepth: number | null;
+    hdr: SourceHdr | null;
+  };
   method: "DIRECT_STREAM" | "REMUX" | "TRANSCODE";
   deviceProfile: DeviceProfile;
   currentSegmentFrom: number;
@@ -61,7 +68,6 @@ interface LiveSession {
    *  from a legitimately terminated one: the map entry is stale until the
    *  restart completes). */
   restarting?: boolean;
-  toneMap: boolean;
   subtitleBurnIn?: { streamIndex: number; bitmap: boolean };
   audioStreamIndex: number;
   /** Codec of the selected audio stream — drives REMUX copy-vs-encode. */
@@ -200,7 +206,7 @@ async function buildCandidateInput(
       width: videoStream?.width ?? null,
       height: videoStream?.height ?? null,
       bitrateKbps: mediaFile.bitrate ? Math.round(mediaFile.bitrate / 1000) : null,
-      isHdr: videoStream?.hdrMeta !== null && videoStream?.hdrMeta !== undefined,
+      hdr: sourceHdr(videoStream?.hdrMeta),
       subtitleRequiresBurnIn: subtitleTrack?.requiresBurnIn ?? false,
       audioKnownBroken: mediaFile.audioDecodeBroken,
       videoKnownBroken: mediaFile.videoDecodeBroken,
@@ -897,7 +903,7 @@ async function restartTranscode(
           maxWidth: profile.maxWidth,
           maxHeight: profile.maxHeight,
           maxVideoBitrateKbps: profile.maxVideoBitrateKbps,
-          toneMap: live.toneMap,
+          hdr: live.mediaFile.hdr,
           subtitleBurnIn: live.subtitleBurnIn,
         });
   
@@ -1110,7 +1116,6 @@ export async function registerPlaybackRoutes(app: ZodFastifyInstance): Promise<v
     const audioIndex = candidate.relativeAudioIndex;
     const outDir = audioOutDir(session.id, audioIndex);
     await mkdir(outDir, { recursive: true });
-    const toneMap = needsToneMap(candidate.input.isHdr, profile.supportsHdr);
 
     const segmentFrom = Math.floor(startMs / 1000 / HLS_SEGMENT_SECONDS);
     const outFile = path.join(outDir, "stream.mp4");
@@ -1148,12 +1153,12 @@ export async function registerPlaybackRoutes(app: ZodFastifyInstance): Promise<v
           videoCodec: pickVideoEncoder(profile.supportedVideoCodecs, hwaccel),
           sourceVideoCodec: candidate.input.videoCodec,
           bitDepth: candidate.input.bitDepth,
+          hdr: candidate.input.hdr,
           audioCodec: pickAudioEncoder(profile.supportedAudioCodecs),
           audioStreamIndex: audioIndex,
           maxWidth: profile.maxWidth,
           maxHeight: profile.maxHeight,
           maxVideoBitrateKbps: profile.maxVideoBitrateKbps,
-          toneMap,
           subtitleBurnIn: candidate.subtitleBurnIn,
         });
 
@@ -1204,13 +1209,13 @@ export async function registerPlaybackRoutes(app: ZodFastifyInstance): Promise<v
         bitrateKbps: candidate.bitrateKbps,
         videoCodec: candidate.input.videoCodec,
         bitDepth: candidate.input.bitDepth,
+        hdr: candidate.input.hdr,
       },
       method: decision.method,
       deviceProfile: profile,
       currentSegmentFrom: segmentFrom,
       playlistStartSegment: segmentFrom,
       currentTranscodeJobId: jobId,
-      toneMap,
       subtitleBurnIn: candidate.subtitleBurnIn,
       audioStreamIndex: audioIndex,
       audioCodec: remuxAudioCodec(candidate.input),
@@ -1750,7 +1755,12 @@ export async function registerPlaybackRoutes(app: ZodFastifyInstance): Promise<v
       // Decide on the raw merged profile (never the normalized one): a reset
       // must re-decide without the encode ceiling (4K direct/remux), and a
       // caps request only needs the decider to see the caps being asked for.
-      const decision = decidePlaybackMethod(candidate.input, mergedRaw);
+      // The candidate is built without a subtitle, so carry over one that's being
+      // burned in: a copy or direct play would silently drop it.
+      const decision = decidePlaybackMethod(
+        { ...candidate.input, subtitleRequiresBurnIn: live?.subtitleBurnIn !== undefined },
+        mergedRaw,
+      );
 
       // Easiest tier first: the decider only lands on DIRECT_PLAY when the
       // source actually direct-plays at these caps. A reset drops the forced
@@ -1807,7 +1817,6 @@ export async function registerPlaybackRoutes(app: ZodFastifyInstance): Promise<v
             newMethod === "REMUX" ? ((await keyframeAtOrBeforeMs(candidate.path, targetMs)) ?? targetMs) : targetMs;
           const fastSeekMs = newMethod === "REMUX" ? undefined : await probeTranscodeSeek(candidate.path, targetMs);
           const segmentFrom = Math.floor(startMs / 1000 / HLS_SEGMENT_SECONDS);
-          const toneMap = needsToneMap(candidate.input.isHdr, newProfile.supportsHdr);
           // REMUX resume via a piped stub — the mkv Cue table can point at a
           // different keyframe than the bitstream probe, which would drift subs
           // against the reported startMs. Falls back to -ss when probing fails.
@@ -1838,12 +1847,12 @@ export async function registerPlaybackRoutes(app: ZodFastifyInstance): Promise<v
                   videoCodec: pickVideoEncoder(newProfile.supportedVideoCodecs, hwaccel),
                   sourceVideoCodec: candidate.input.videoCodec,
                   bitDepth: candidate.input.bitDepth,
+                  hdr: candidate.input.hdr,
                   audioCodec: pickAudioEncoder(newProfile.supportedAudioCodecs),
                   audioStreamIndex: candidate.relativeAudioIndex,
                   maxWidth: newProfile.maxWidth,
                   maxHeight: newProfile.maxHeight,
                   maxVideoBitrateKbps: newProfile.maxVideoBitrateKbps,
-                  toneMap,
                   subtitleBurnIn: candidate.subtitleBurnIn,
                 });
 
@@ -1908,13 +1917,13 @@ export async function registerPlaybackRoutes(app: ZodFastifyInstance): Promise<v
               bitrateKbps: candidate.bitrateKbps,
               videoCodec: candidate.input.videoCodec,
               bitDepth: candidate.input.bitDepth,
+              hdr: candidate.input.hdr,
             },
             method: newMethod,
             deviceProfile: newProfile,
             currentSegmentFrom: segmentFrom,
             playlistStartSegment: segmentFrom,
             currentTranscodeJobId: jobId,
-            toneMap,
             subtitleBurnIn: candidate.subtitleBurnIn,
             audioStreamIndex: candidate.relativeAudioIndex,
             audioCodec: remuxAudioCodec(candidate.input),

@@ -28,6 +28,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       build-essential cmake pkg-config yasm nasm git ca-certificates \
       libssl-dev autoconf automake libtool wget curl gnupg \
       libva-dev libdrm-dev \
+      # meson/ninja build dav1d. clang compiles ffmpeg's CUDA filters
+      # (scale_cuda, overlay_cuda); none of the three reach the runtime image.
+      meson ninja-build clang \
     && if [ "$TARGETARCH" = "amd64" ]; then \
          apt-get install -y --no-install-recommends libvpl-dev; \
        fi \
@@ -105,6 +108,12 @@ RUN git clone --depth 1 --branch release-3.0.6 https://github.com/sekrit-twc/zim
     && cd zimg && ./autogen.sh && ./configure --enable-static --disable-shared \
     && make -j"$(nproc)" && make install
 
+# dav1d — AV1 decoding. ffmpeg's own AV1 decoder only works with GPU support.
+RUN git clone --depth 1 --branch 1.5.1 https://code.videolan.org/videolan/dav1d.git \
+    && meson setup dav1d/build dav1d --buildtype=release --default-library=static --libdir=lib \
+         -Denable_tools=false -Denable_tests=false \
+    && ninja -C dav1d/build install
+
 # nv-codec-headers — the NVIDIA encoder/decoder API headers (not packaged in
 # Ubuntu). Header-only; ffmpeg links the driver's .so's at runtime via the
 # nvidia-container-toolkit, so nothing extra is needed at runtime.
@@ -132,12 +141,14 @@ RUN git clone --depth 1 --branch n7.1 https://github.com/FFmpeg/FFmpeg.git ffmpe
          --enable-libvpx \
          --enable-libopus \
          --enable-libzimg \
+         --enable-libdav1d \
           $(if [ "$TARGETARCH" = "amd64" ]; then \
             # qsv needs no own flag since FFmpeg 7 — the qsv encoders build in via
             # --enable-vaapi + --enable-libvpl (libvpl runtime dispatch).
             # libnpp sits in ffmpeg's HWACCEL_LIBRARY_NONFREE_LIST, so the full-GPU
-            # nvenc path (scale_npp) requires --enable-nonfree too.
-            echo "--enable-vaapi --enable-libvpl --enable-nvenc --enable-ffnvcodec --enable-libnpp \
+            # nvenc fallback (scale_npp, used when scale_cuda fails its startup
+            # check) requires --enable-nonfree too.
+            echo "--enable-vaapi --enable-libvpl --enable-nvenc --enable-ffnvcodec --enable-cuda-llvm --enable-libnpp \
                   --extra-cflags=-I/usr/local/cuda-12.9/targets/x86_64-linux/include \
                   --extra-ldflags=-L/usr/local/cuda-12.9/targets/x86_64-linux/lib \
                   --extra-ldflags=-L/usr/local/cuda-12.9/targets/x86_64-linux/lib/stubs \

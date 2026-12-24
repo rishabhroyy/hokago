@@ -841,14 +841,25 @@ export async function ingestLibrary(
       _count: { select: { streams: true, subtitleTracks: true } },
     },
   });
-  // HDR streams probed before dvCompatId was recorded: they can't play as HDR
-  // until it's known whether they are Dolby Vision without a fallback layer.
-  const hdrStreams = await db.mediaStream.findMany({
-    where: { type: "VIDEO", hdrMeta: { not: Prisma.AnyNull }, mediaFile: { mediaItem: { libraryId } } },
+  // Video probed before dvCompatId was recorded might be Dolby Vision without a
+  // fallback layer. Stored HDR metadata shows it by lacking the key. Untagged
+  // files were stored as SDR, so 4K 10-bit HEVC without metadata is probed on
+  // every heavy scan: genuine SDR in that shape is rare enough to afford it.
+  const maybeStaleHdr = await db.mediaStream.findMany({
+    where: {
+      type: "VIDEO",
+      mediaFile: { mediaItem: { libraryId } },
+      OR: [
+        { hdrMeta: { not: Prisma.AnyNull } },
+        { hdrMeta: { equals: Prisma.AnyNull }, codec: "hevc", bitDepth: { gte: 10 }, width: { gt: 1920 } },
+      ],
+    },
     select: { mediaFileId: true, hdrMeta: true },
   });
   const staleHdrFileIds = new Set(
-    hdrStreams.filter((s) => !("dvCompatId" in (s.hdrMeta as object))).map((s) => s.mediaFileId),
+    maybeStaleHdr
+      .filter((s) => s.hdrMeta === null || !("dvCompatId" in (s.hdrMeta as object)))
+      .map((s) => s.mediaFileId),
   );
   const storedByPath = new Map(storedRows.map((r) => [r.path, r]));
   // inode 0 means the filesystem doesn't report real inodes (SMB/some network

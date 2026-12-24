@@ -1097,6 +1097,11 @@ export async function registerPlaybackRoutes(app: ZodFastifyInstance): Promise<v
       };
     }
 
+    // Created before any slot is claimed: a full disk must not leak one.
+    const audioIndex = candidate.relativeAudioIndex;
+    const outDir = audioOutDir(session.id, audioIndex);
+    await mkdir(outDir, { recursive: true });
+
     // Hardware acceleration resolution (process-cached after the first call) —
     // only real encodes need it, so resolve after the DIRECT_PLAY early-out.
     // REMUX never touches hwaccel/GPU at all, so only claim a GPU-budget slot
@@ -1108,14 +1113,11 @@ export async function registerPlaybackRoutes(app: ZodFastifyInstance): Promise<v
     // Bounded ffmpeg concurrency: wait for a slot instead of stacking
     // transcodes on the box. 503 tells the client to retry shortly.
     if (!(await acquireTranscodeSlot())) {
-      await db.playbackSession.updateMany({ where: { id: session.id }, data: { endedAt: new Date() } });
       void releaseGpuSlot(gpuSlot);
+      await rm(transcodeDir(session.id), { recursive: true, force: true }).catch(() => {});
+      await db.playbackSession.updateMany({ where: { id: session.id }, data: { endedAt: new Date() } });
       return reply.code(503).send({ error: "transcoder busy — too many concurrent transcodes, retry shortly" });
     }
-
-    const audioIndex = candidate.relativeAudioIndex;
-    const outDir = audioOutDir(session.id, audioIndex);
-    await mkdir(outDir, { recursive: true });
 
     const segmentFrom = Math.floor(startMs / 1000 / HLS_SEGMENT_SECONDS);
     const outFile = path.join(outDir, "stream.mp4");
@@ -1792,6 +1794,13 @@ export async function registerPlaybackRoutes(app: ZodFastifyInstance): Promise<v
         // Already reserved above, right after reading `live`; released by
         // the outer try/finally.
         {
+          const newOutDir = qualityOutDir(
+            req.params.sessionId,
+            newProfile.maxWidth ?? 1920,
+            newProfile.maxHeight ?? 1080,
+          );
+          // Created before any slot is claimed: a full disk must not leak one.
+          await mkdir(newOutDir, { recursive: true });
           // REMUX never touches hwaccel/GPU at all, so only claim a
           // GPU-budget slot for a real TRANSCODE.
           const { hwaccel, gpuSlot } =
@@ -1803,12 +1812,6 @@ export async function registerPlaybackRoutes(app: ZodFastifyInstance): Promise<v
             return reply.code(503).send({ error: "transcoder busy — too many concurrent transcodes, retry shortly" });
           }
           const targetSegment = segmentFor(targetMs, candidate.durationMs);
-          const newOutDir = qualityOutDir(
-            req.params.sessionId,
-            newProfile.maxWidth ?? 1920,
-            newProfile.maxHeight ?? 1080,
-          );
-          await mkdir(newOutDir, { recursive: true });
 
           // REMUX fast-seeks and must start at the probed keyframe; TRANSCODE
           // accurate-seeks, so its origin is the raw target position —
@@ -1856,15 +1859,14 @@ export async function registerPlaybackRoutes(app: ZodFastifyInstance): Promise<v
                   subtitleBurnIn: candidate.subtitleBurnIn,
                 });
 
-          if (newMethod === "TRANSCODE") {
-            const playlist = buildM3u8(candidate.durationMs, HLS_SEGMENT_SECONDS, segmentFrom);
-            await writePlaylistAtomically(newOutDir, playlist);
-          }
-
           // The slot is released by the child's exit callback — any failure
           // before a child exists (mirrors /start) would otherwise leak it.
           let spawned: Awaited<ReturnType<typeof spawnTranscodeJob>>;
           try {
+            if (newMethod === "TRANSCODE") {
+              const playlist = buildM3u8(candidate.durationMs, HLS_SEGMENT_SECONDS, segmentFrom);
+              await writePlaylistAtomically(newOutDir, playlist);
+            }
             spawned = await spawnTranscodeJob(
               req.params.sessionId,
               session.mediaFileId,

@@ -61,15 +61,15 @@ if (!cfg.ok) {
   console.log(`config dir: ${cfg.dir}`);
 }
 
-// Hardware acceleration, resolved once at boot (one `ffmpeg -encoders` exec +
-// device probe — the same cached state the API resolves). Mutated to "none"
-// by reportHwFailure on the first runtime failure, which also retires the
-// scanner's decode args (setArtworkHwaccel holds the same reference).
-const hwaccel: HwaccelState = await getHwaccel();
-const hwInUse = () => hwActive(hwaccel);
-setArtworkHwaccel(hwaccel);
-/** Worker jobs' fail-soft: report a hw runtime failure (disables hw process-wide). */
-function reportJobHwFailure(where: string, err: unknown): void {
+// Detect hardware acceleration at boot, so problems show up in the log right
+// away. Jobs call getHwaccel() themselves: after a failure it returns to the
+// GPU once the cooldown is over.
+await getHwaccel();
+setArtworkHwaccel(getHwaccel);
+
+/** Worker jobs' fail-soft: report a hw runtime failure (disables hw process-wide for a cooldown). */
+async function reportJobHwFailure(where: string, err: unknown): Promise<void> {
+  const hwaccel = await getHwaccel();
   if (hwaccel.method !== "none") reportHwFailure(hwaccel.method, `${where}: ${String(err).slice(0, 200)}`);
 }
 
@@ -358,9 +358,9 @@ async function processArtwork(job: Job<ArtworkJobData>): Promise<void> {
     await storeArtwork(db, mediaItemId, dir, filePath, probe?.attachedPics ?? [], durationMs ?? probe?.durationMs ?? null, probe && videoSourceOf(probe));
     await db.jobFailure.deleteMany({ where: { mediaItemId, jobType: QUEUE_NAMES.ARTWORK } });
   } catch (err) {
-    // Fail-soft: a hw-decode failure retires hw (the setter holds the same
-    // mutated state) and the BullMQ retry re-runs the job on CPU.
-    reportJobHwFailure("artwork", err);
+    // Fail-soft: a hw-decode failure turns hw off for a while
+    // (reportHwFailure) and the BullMQ retry re-runs the job on CPU.
+    await reportJobHwFailure("artwork", err);
     // Transient (spawn timeout, EMFILE, disk/pipe blip, a signal/OOM-killed
     // decode): never count toward poison — the periodic metadata sweep and
     // boot reconciler re-drive missing work. Let BullMQ retry without
@@ -426,9 +426,9 @@ async function processTrickplay(job: Job<TrickplayJobData>): Promise<void> {
     });
     await db.jobFailure.deleteMany({ where: { mediaItemId, jobType: QUEUE_NAMES.TRICKPLAY } });
   } catch (err) {
-    // Fail-soft: a hw-decode failure retires hw (the state generateTrickplaySheets
-    // holds is the same mutated object) and the BullMQ retry re-runs on CPU.
-    reportJobHwFailure("trickplay", err);
+    // Fail-soft: a hw-decode failure turns hw off for a while
+    // (reportHwFailure) and the BullMQ retry re-runs on CPU.
+    await reportJobHwFailure("trickplay", err);
     // Transient (spawn timeout, EMFILE, disk/pipe blip, a signal/OOM-killed
     // decode): never count toward poison — the boot reconciler re-derives
     // missing sheets, and a degraded moment must not park a library. Let
@@ -588,15 +588,16 @@ async function processDownload(job: Job<DownloadJobData>): Promise<void> {
           sourceHeight: videoStream?.height ?? null,
           hdr: sourceHdr(videoStream?.hdrMeta),
         });
-      const gpuSlot = hwInUse() ? await acquireGpuSlot(DOWNLOAD_GPU_WAIT_MS, "background") : null;
+      const gpuSlot = hwActive(await getHwaccel()) ? await acquireGpuSlot(DOWNLOAD_GPU_WAIT_MS, "background") : null;
       try {
         // Another job may have reported a GPU failure while this one waited.
-        const useHw = gpuSlot !== null && hwInUse();
+        const hwaccel = await getHwaccel();
+        const useHw = gpuSlot !== null && hwActive(hwaccel);
         try {
           await runFfmpegToCompletion(encode(useHw ? hwaccel : undefined), onTime);
         } catch (err) {
           if (!useHw) throw err;
-          reportJobHwFailure(`download ${downloadId}`, err);
+          await reportJobHwFailure(`download ${downloadId}`, err);
           await releaseGpuSlot(gpuSlot);
           await runFfmpegToCompletion(encode(undefined), onTime);
         }

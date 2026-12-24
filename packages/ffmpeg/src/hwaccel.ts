@@ -280,13 +280,19 @@ async function detect(): Promise<HwaccelState> {
   return { requested, method, device, available: capabilities, encoders, filters, decoders, disabledAfterFailure: false, note };
 }
 
-/** Resolved, process-lifetime-cached acceleration state (first call runs detection). */
+/**
+ * The current acceleration state, detected on first call and again once a
+ * failure's cooldown is over. Call it per job instead of keeping the result:
+ * a kept state stays disabled forever after a failure.
+ */
 export async function getHwaccel(): Promise<HwaccelState> {
   if (cached === null) {
     cached = await detect();
   } else if (cached.disabledAfterFailure && disabledAt !== null && Date.now() - disabledAt > HW_RETRY_COOLDOWN_MS) {
-    disabledAt = null;
-    cached = await detect();
+    // Restart the cooldown first: if detection fails too, stay on the CPU and
+    // try again later.
+    disabledAt = Date.now();
+    cached = await detect().catch(() => cached!);
   }
   return cached;
 }

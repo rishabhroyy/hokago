@@ -20,14 +20,14 @@ const POSTER_HEIGHT = 1500; // 2:3
 const CANDIDATE_COUNT = 5;
 
 // Artwork extraction is decode-heavy on big files (cropdetect, candidate
-// scans). Hardware decode args are process-set by the worker at boot and
-// prepended to every pass; a runtime failure retires them (reportHwFailure
-// mutates the shared state to "none", so hwDecodeArgs goes empty on its own).
-let hwState: HwaccelState | null = null;
+// scans), so passes with a `source` get hardware decode args when the worker
+// has enabled that. The state is looked up per pass: a runtime failure turns
+// hardware off, and it comes back after a cooldown (see getHwaccel).
+let lookUpHwaccel: (() => Promise<HwaccelState>) | null = null;
 
-/** Called once at worker boot with the resolved hwaccel state (null/undefined → CPU). */
-export function setArtworkHwaccel(state: HwaccelState | null): void {
-  hwState = state;
+/** Called once at worker boot with getHwaccel. Never called → CPU. */
+export function setArtworkHwaccel(lookUp: () => Promise<HwaccelState>): void {
+  lookUpHwaccel = lookUp;
 }
 
 // Global cap on live ffmpeg children in this process, whatever the job mix
@@ -86,6 +86,7 @@ export interface RunFfmpegOptions {
 
 export async function runFfmpeg(args: string[], opts: RunFfmpegOptions = {}): Promise<{ stdout: string; stderr: string }> {
   const { source, timeoutMs } = opts;
+  const hwState = source && lookUpHwaccel ? await lookUpHwaccel() : null;
   const hwArgs = hwState && source ? hwDecodeArgs(hwState, source) : [];
   if (!hwState || hwState.method === "none" || hwArgs.length === 0) return runFfmpegInner(args, timeoutMs);
   const { method } = hwState;

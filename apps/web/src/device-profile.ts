@@ -34,7 +34,7 @@ export const BROWSER_DEVICE_PROFILE: BrowserDeviceProfile = {
     ...(canPlayHevc("10bit") ? ["hevc10"] : []),
   ],
   supportedAudioCodecs: ["aac", "opus"],
-  supportsHdr: false,
+  // supportsHdr is left out: it depends on the display, see currentDeviceProfile.
   subtitleMode: "external",
   // Deliberately NO maxWidth/maxHeight/maxVideoBitrateKbps: these caps are
   // *encode* constraints, and the decider feeding them in would cap
@@ -67,4 +67,53 @@ function canPlayHevc(depth: keyof typeof HEVC_CODEC_STRINGS): boolean {
   } catch {
     return false;
   }
+}
+
+const HDR_DISPLAY_QUERIES = ["(video-dynamic-range: high)", "(dynamic-range: high)"];
+
+/**
+ * True only when the display is HDR and the browser confirms it decodes HEVC
+ * Main10 as both PQ and HLG: the server has one flag for the two. Anything
+ * unclear is false, which gets the viewer a correct SDR picture.
+ */
+export async function detectHdr(
+  matches: (query: string) => boolean,
+  capabilities: Pick<MediaCapabilities, "decodingInfo"> | undefined,
+): Promise<boolean> {
+  if (!capabilities || !HDR_DISPLAY_QUERIES.some(matches)) return false;
+  const decodes = async (transferFunction: "pq" | "hlg"): Promise<boolean> => {
+    // A browser that doesn't know the HDR fields ignores them silently and
+    // answers for plain HEVC. The getter shows whether they were looked at.
+    let sawTransfer = false;
+    const { supported } = await capabilities.decodingInfo({
+      type: "file",
+      video: {
+        contentType: 'video/mp4; codecs="hvc1.2.4.L153.B0"',
+        width: 3840,
+        height: 2160,
+        bitrate: 40_000_000,
+        framerate: 24,
+        colorGamut: "rec2020",
+        ...(transferFunction === "pq" ? { hdrMetadataType: "smpteSt2086" as const } : {}),
+        get transferFunction() {
+          sawTransfer = true;
+          return transferFunction;
+        },
+      },
+    });
+    return supported && sawTransfer;
+  };
+  try {
+    return (await decodes("pq")) && (await decodes("hlg"));
+  } catch {
+    return false;
+  }
+}
+
+/** The profile for a playback starting now. Not cached: the window can move to another display. */
+export async function currentDeviceProfile(): Promise<BrowserDeviceProfile> {
+  return {
+    ...BROWSER_DEVICE_PROFILE,
+    supportsHdr: await detectHdr((q) => window.matchMedia(q).matches, navigator.mediaCapabilities),
+  };
 }

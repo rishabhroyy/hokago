@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { hwDecodeArgs, reportHwFailure, type HwaccelState } from "@hokago/ffmpeg/hwaccel";
+import { hwDecodeArgs, reportHwFailure, type HwaccelState, type VideoSource } from "@hokago/ffmpeg/hwaccel";
 import { acquireGpuSlot, releaseGpuSlot } from "@hokago/queue";
 import { trackPid, untrackPid } from "./child-registry.js";
 
@@ -20,14 +20,14 @@ const POSTER_HEIGHT = 1500; // 2:3
 const CANDIDATE_COUNT = 5;
 
 // Artwork extraction is decode-heavy on big files (cropdetect, candidate
-// scans). Hardware decode args are process-set by the worker at boot and
-// prepended to every pass; a runtime failure retires them (reportHwFailure
-// mutates the shared state to "none", so hwDecodeArgs goes empty on its own).
-let hwState: HwaccelState | null = null;
+// scans), so passes with a `source` get hardware decode args when the worker
+// has enabled that. The state is looked up per pass: a runtime failure turns
+// hardware off, and it comes back after a cooldown (see getHwaccel).
+let lookUpHwaccel: (() => Promise<HwaccelState>) | null = null;
 
-/** Called once at worker boot with the resolved hwaccel state (null/undefined → CPU). */
-export function setArtworkHwaccel(state: HwaccelState | null): void {
-  hwState = state;
+/** Called once at worker boot with getHwaccel. Never called → CPU. */
+export function setArtworkHwaccel(lookUp: () => Promise<HwaccelState>): void {
+  lookUpHwaccel = lookUp;
 }
 
 // Global cap on live ffmpeg children in this process, whatever the job mix
@@ -62,11 +62,10 @@ async function withFfmpegSpawn<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 /** Registers the child's PID so a worker's SIGTERM handler can reap it . */
-async function runFfmpegInner(args: string[], hw: HwaccelState | null, opts?: { timeoutMs?: number }): Promise<{ stdout: string; stderr: string }> {
+async function runFfmpegInner(args: string[], timeoutMs?: number): Promise<{ stdout: string; stderr: string }> {
   return withFfmpegSpawn(() => {
-    const effective = hw ? [...hwDecodeArgs(hw), ...args] : args;
     return new Promise((resolve, reject) => {
-      const child = execFile("ffmpeg", effective, { maxBuffer: 32 * 1024 * 1024, timeout: opts?.timeoutMs }, (err, stdout, stderr) => {
+      const child = execFile("ffmpeg", args, { maxBuffer: 32 * 1024 * 1024, timeout: timeoutMs }, (err, stdout, stderr) => {
         untrackPid(child.pid);
         if (err) {
           const e = err as Error & { stderr?: string };
@@ -79,26 +78,33 @@ async function runFfmpegInner(args: string[], hw: HwaccelState | null, opts?: { 
   });
 }
 
-export async function runFfmpeg(args: string[], opts?: { timeoutMs?: number }): Promise<{ stdout: string; stderr: string }> {
-  // JPEG inputs (scoring, poster compose) never benefit from hw decode — force CPU
-  const isJpegInput = args.some((a) => a.endsWith(".jpg") || a.endsWith(".jpeg"));
-  const wantsHw = !isJpegInput && hwState !== null && hwState.method !== "none";
+export interface RunFfmpegOptions {
+  timeoutMs?: number;
+  /** The video being decoded. Hardware decode is only used when this is given: images and generated inputs never benefit from it. */
+  source?: VideoSource | null;
+}
+
+export async function runFfmpeg(args: string[], opts: RunFfmpegOptions = {}): Promise<{ stdout: string; stderr: string }> {
+  const { source, timeoutMs } = opts;
+  const hwState = source && lookUpHwaccel ? await lookUpHwaccel() : null;
+  const hwArgs = hwState && source ? hwDecodeArgs(hwState, source) : [];
+  if (!hwState || hwState.method === "none" || hwArgs.length === 0) return runFfmpegInner(args, timeoutMs);
+  const { method } = hwState;
   // Cross-process GPU budget shared with apps/api's live transcodes (see
   // @hokago/queue's acquireGpuSlot) — a background pass that can't get a
   // slot within GPU_SLOT_WAIT_MS just runs this one call on CPU instead of
   // contending with playback for the GPU's real concurrent-session capacity.
-  const gpuSlot = wantsHw ? await acquireGpuSlot(GPU_SLOT_WAIT_MS) : null;
-  const hw = gpuSlot !== null ? hwState : null;
+  const gpuSlot = await acquireGpuSlot(GPU_SLOT_WAIT_MS, "background");
+  if (gpuSlot === null) return runFfmpegInner(args, timeoutMs);
   try {
-    return await runFfmpegInner(args, hw, opts);
+    return await runFfmpegInner([...hwArgs, ...args], timeoutMs);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     const stderr = (err as { stderr?: string }).stderr ?? "";
-    const hwHint = /hwaccel|CUDA|vaapi|qsv|nv12|Failed to/i.test(msg + stderr);
-    if (hw && hw.method !== "none" && hwHint) {
-      reportHwFailure(hw.method, msg.slice(0, 200));
+    if (/hwaccel|CUDA|cuvid|vaapi|qsv|nv12|Failed to/i.test(msg + stderr)) {
+      reportHwFailure(method, msg.slice(0, 200));
       // Retry once on CPU — a flaky driver must not poison every thumbnail
-      return runFfmpegInner(args, null, opts);
+      return runFfmpegInner(args, timeoutMs);
     }
     throw err;
   } finally {
@@ -107,21 +113,12 @@ export async function runFfmpeg(args: string[], opts?: { timeoutMs?: number }): 
 }
 
 /** Runs a single ffmpeg pass over a short window near sampleAtSec, parses the last crop=W:H:X:Y (— black bars would otherwise skew scoring and composition). */
-async function detectCrop(filePath: string, sampleAtSec: number): Promise<string | null> {
+async function detectCrop(filePath: string, sampleAtSec: number, source: VideoSource | null): Promise<string | null> {
   try {
-    const { stderr } = await runFfmpeg([
-      "-ss",
-      String(sampleAtSec),
-      "-i",
-      filePath,
-      "-t",
-      "5",
-      "-vf",
-      "cropdetect=round=2",
-      "-f",
-      "null",
-      "-",
-    ]);
+    const { stderr } = await runFfmpeg(
+      ["-ss", String(sampleAtSec), "-i", filePath, "-t", "5", "-vf", "cropdetect=round=2", "-f", "null", "-"],
+      { source },
+    );
     const matches = [...stderr.matchAll(/crop=(\d+:\d+:\d+:\d+)/g)];
     return matches.length > 0 ? (matches.at(-1)![1] ?? null) : null;
   } catch {
@@ -134,6 +131,7 @@ async function extractCandidateFrame(
   atSec: number,
   cropFilter: string | null,
   outPath: string,
+  source: VideoSource | null,
 ): Promise<boolean> {
   // JPEG is full-range-only; hw-decoded nv12 frames are limited-range and
   // mjpeg rejects them — append format=yuvj420p + setsar=1 so a hardware
@@ -141,7 +139,7 @@ async function extractCandidateFrame(
   const base = "thumbnail=50,format=yuvj420p,setsar=1";
   const vf = cropFilter ? `crop=${cropFilter},${base}` : base;
   try {
-    await runFfmpeg(["-y", "-ss", String(atSec), "-i", filePath, "-vf", vf, "-frames:v", "1", "-q:v", "2", outPath]);
+    await runFfmpeg(["-y", "-ss", String(atSec), "-i", filePath, "-vf", vf, "-frames:v", "1", "-q:v", "2", outPath], { source });
     return true;
   } catch {
     return false;
@@ -195,7 +193,11 @@ export interface SelectedFrame {
  * the artwork kind that genuinely generates well — a frame from the movie
  * *is* a usable 16:9 image of the movie.
  */
-export async function selectBestFrame(filePath: string, durationMs: number): Promise<SelectedFrame | null> {
+export async function selectBestFrame(
+  filePath: string,
+  durationMs: number,
+  source: VideoSource | null,
+): Promise<SelectedFrame | null> {
   const durationSec = durationMs / 1000;
   const windowStart = durationSec * 0.05;
   const windowEnd = durationSec * 0.85;
@@ -203,7 +205,7 @@ export async function selectBestFrame(filePath: string, durationMs: number): Pro
 
   const workDir = await mkdtemp(path.join(tmpdir(), "hokago-frame-"));
   try {
-    const cropFilter = await detectCrop(filePath, windowStart + (windowEnd - windowStart) / 2);
+    const cropFilter = await detectCrop(filePath, windowStart + (windowEnd - windowStart) / 2, source);
 
     const timestamps = Array.from(
       { length: CANDIDATE_COUNT },
@@ -213,7 +215,7 @@ export async function selectBestFrame(filePath: string, durationMs: number): Pro
     const candidates: { atSec: number; path: string; score: FrameScore }[] = [];
     for (const [i, atSec] of timestamps.entries()) {
       const outPath = path.join(workDir, `candidate-${i}.jpg`);
-      const ok = await extractCandidateFrame(filePath, atSec, cropFilter, outPath);
+      const ok = await extractCandidateFrame(filePath, atSec, cropFilter, outPath, source);
       if (!ok) continue;
       const score = await scoreFrame(outPath);
       candidates.push({ atSec, path: outPath, score });

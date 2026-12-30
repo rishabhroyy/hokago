@@ -12,7 +12,7 @@ const baseInput: PlaybackCandidateInput = {
   width: 1920,
   height: 1080,
   bitrateKbps: 4000,
-  isHdr: false,
+  hdr: null,
   subtitleRequiresBurnIn: false,
   audioKnownBroken: false,
   videoKnownBroken: false,
@@ -93,4 +93,32 @@ test("missing bitDepth (null) is treated as 8-bit, not as an unknown requiring h
     { ...profile, supportedVideoCodecs: ["h264", "hevc"] },
   );
   assert.equal(decision.method, "DIRECT_PLAY");
+});
+
+const hdrProfile: DeviceProfile = { ...profile, supportedVideoCodecs: ["h264", "hevc", "hevc10"], supportsHdr: true };
+const hdr10: PlaybackCandidateInput = {
+  ...baseInput,
+  videoCodec: "hevc",
+  bitDepth: 10,
+  hdr: { transfer: "smpte2084", passthrough: true },
+};
+
+test("HDR10 HEVC goes to an HDR client untouched: direct from mp4, remuxed from mkv", () => {
+  assert.equal(decidePlaybackMethod(hdr10, hdrProfile).method, "DIRECT_PLAY");
+  assert.equal(decidePlaybackMethod({ ...hdr10, container: "mkv" }, hdrProfile).method, "REMUX");
+});
+
+test("HDR transcodes when the client doesn't claim HDR", () => {
+  assert.equal(decidePlaybackMethod(hdr10, { ...hdrProfile, supportsHdr: false }).method, "TRANSCODE");
+  assert.equal(decidePlaybackMethod(hdr10, { ...hdrProfile, supportsHdr: undefined }).method, "TRANSCODE");
+});
+
+test("HDR without a fallback layer (Dolby Vision profile 5) never passes through", () => {
+  const dv5 = { ...hdr10, hdr: { transfer: "smpte2084" as const, passthrough: false } };
+  assert.equal(decidePlaybackMethod(dv5, hdrProfile).method, "TRANSCODE");
+});
+
+test("the HDR claim only covers HEVC", () => {
+  const vp9 = { ...hdr10, videoCodec: "vp9" };
+  assert.equal(decidePlaybackMethod(vp9, { ...hdrProfile, supportedVideoCodecs: ["vp9"] }).method, "TRANSCODE");
 });

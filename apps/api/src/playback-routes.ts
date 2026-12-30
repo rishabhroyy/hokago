@@ -1,4 +1,4 @@
-import { execFileSync, execFile } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, statSync } from "node:fs";
 import { mkdir, open, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
@@ -15,10 +15,11 @@ import {
   normalizeContainer,
   pickVideoEncoder,
   pickAudioEncoder,
-  needsToneMap,
   HLS_SEGMENT_SECONDS,
 } from "@hokago/ffmpeg/device-profile";
+import { sourceHdr, type SourceHdr } from "@hokago/ffmpeg/hdr";
 import { buildM3u8, buildTruncatedM3u8, buildFfmpegArgs, segmentForPosition } from "@hokago/ffmpeg/hls";
+import { keyframeAtOrBeforeMs } from "@hokago/ffmpeg/keyframe";
 import { buildRemuxArgs, buildResumeInput, patchRemuxMehd } from "@hokago/ffmpeg/remux";
 import { spawnFfmpeg, type RunningTranscode } from "@hokago/ffmpeg/spawn";
 import { getHwaccel, reportHwFailure, type HwaccelState } from "@hokago/ffmpeg/hwaccel";
@@ -47,7 +48,16 @@ function transcodeDir(sessionId: string): string {
 interface LiveSession {
   transcode: RunningTranscode;
   outDir: string;
-  mediaFile: { path: string; durationMs: number; bitrateKbps: number | null; videoCodec: string | null; bitDepth: number | null };
+  mediaFile: {
+    path: string;
+    durationMs: number;
+    bitrateKbps: number | null;
+    videoCodec: string | null;
+    bitDepth: number | null;
+    width: number | null;
+    height: number | null;
+    hdr: SourceHdr | null;
+  };
   method: "DIRECT_STREAM" | "REMUX" | "TRANSCODE";
   deviceProfile: DeviceProfile;
   currentSegmentFrom: number;
@@ -60,7 +70,6 @@ interface LiveSession {
    *  from a legitimately terminated one: the map entry is stale until the
    *  restart completes). */
   restarting?: boolean;
-  toneMap: boolean;
   subtitleBurnIn?: { streamIndex: number; bitmap: boolean };
   audioStreamIndex: number;
   /** Codec of the selected audio stream — drives REMUX copy-vs-encode. */
@@ -102,10 +111,6 @@ function qualityOutDir(sessionId: string, maxWidth: number, maxHeight: number): 
 // `overlay` filter (decodes the bitmap and composites it). Everything else is
 // text, burned in via libass's `subtitles` filter.
 const BITMAP_SUBTITLE_FORMATS = new Set(["PGS", "VOBSUB", "DVBSUB"]);
-
-// Bounds the keyframe probe below so a wedged ffprobe (e.g. slow/stalled disk
-// I/O) can't hang /playback/start forever — falls back to the raw position.
-const KEYFRAME_PROBE_TIMEOUT_MS = 15_000;
 
 // ffmpeg's `0:a:N` addresses the Nth AUDIO-type stream, not the absolute
 // container stream index MediaStream.streamIndex stores — same conversion
@@ -203,7 +208,7 @@ async function buildCandidateInput(
       width: videoStream?.width ?? null,
       height: videoStream?.height ?? null,
       bitrateKbps: mediaFile.bitrate ? Math.round(mediaFile.bitrate / 1000) : null,
-      isHdr: videoStream?.hdrMeta !== null && videoStream?.hdrMeta !== undefined,
+      hdr: sourceHdr(videoStream?.hdrMeta),
       subtitleRequiresBurnIn: subtitleTrack?.requiresBurnIn ?? false,
       audioKnownBroken: mediaFile.audioDecodeBroken,
       videoKnownBroken: mediaFile.videoDecodeBroken,
@@ -253,61 +258,6 @@ async function resumePositionMs(profileId: string, mediaItemId: string, duration
   }
   if (state.positionMs < 30_000) return 0;
   return Math.min(state.positionMs, Math.max(0, durationMs - 30_000));
-}
-
-/**
- * The keyframe ffmpeg's fast input seek (`-ss`) lands on for a target: the
- * last keyframe at-or-before it. REMUX-only now: copy mode can only begin at
- * a keyframe packet, and the mp4 muxer normalizes the output timeline to 0,
- * so REMUX streams start at exactly this keyframe's media time and the
- * reported startMs equals the browser's actual timeline origin. TRANSCODE no
- * longer uses the value as its origin — it accurate-seeks to the exact
- * target (see probeTranscodeSeek) — but still needs it as the input-seek
- * anchor (see below). Bounded read keeps the scan to the resume position.
- * Async: an ffprobe of a long file can take seconds, and a synchronous spawn
- * would freeze the whole API. Null on any probe failure (or an empty
- * keyframe list, e.g. a target before the file's first keyframe) — callers
- * fall back to their legacy paths.
- */
-async function keyframeAtOrBeforeMs(path: string, positionMs: number): Promise<number | null> {
-  if (positionMs <= 0) return 0;
-  try {
-    const out = await new Promise<string>((resolve, reject) => {
-      execFile(
-        "ffprobe",
-        [
-          "-v",
-          "error",
-          "-select_streams",
-          "v:0",
-          "-skip_frame",
-          "nokey",
-          "-show_entries",
-          "frame=pts_time",
-          "-of",
-          "csv=p=0",
-          "-read_intervals",
-          `%${positionMs / 1000}`,
-          path,
-        ],
-        { maxBuffer: 16 * 1024 * 1024, timeout: KEYFRAME_PROBE_TIMEOUT_MS },
-        (err, stdout) => (err ? reject(err) : resolve(stdout)),
-      );
-    });
-    let last: number | null = null;
-    for (const line of out.trim().split("\n")) {
-      const t = Number(line);
-      if (!Number.isNaN(t) && (last === null || t > last)) last = t;
-    }
-    // Floor, never round: a rounded-up anchor (59.9996 → 60000) combined with
-    // an omitted post-input seek would start the stream early while reporting
-    // the exact target — the same drift class probeTranscodeSeek exists to kill.
-    return last === null ? null : Math.floor(last * 1000);
-  } catch {
-    // Probe failure — caller falls back (REMUX: requested position with a
-    // legacy -ss remux; TRANSCODE: legacy seek split).
-    return null;
-  }
 }
 
 /**
@@ -680,15 +630,7 @@ async function resolveHwaccelForSpawn(
   waitMs: number = GPU_SLOT_WAIT_MS,
 ): Promise<{ hwaccel: HwaccelState; gpuSlot: string | null }> {
   if (hwaccel.method === "none") return { hwaccel, gpuSlot: null };
-  // A 10-bit HEVC source used to corrupt on nvenc (see packages/ffmpeg/src/hls.ts's
-  // nvenc10BitHevcSource/nvencCuvidWorkaround — the real, hardware-verified
-  // fix lives there, in buildFfmpegArgs, which has the codec/tone-map/
-  // subtitle-burn-in context needed to pick the right decode strategy and
-  // encoder fallback together). This function only decides the GPU-slot
-  // budget claim, not whether hw is safe for the source — that's still
-  // "nvenc" here on purpose so pickVideoEncoder keeps choosing nvenc for the
-  // common case buildFfmpegArgs now handles correctly.
-  const gpuSlot = await acquireGpuSlot(waitMs);
+  const gpuSlot = await acquireGpuSlot(waitMs, "live");
   // A shallow copy, not the shared getHwaccel()/reportHwFailure() singleton
   // reference — LiveSession.hwaccel gets stored long-term (until this
   // session's next restart), and reportHwFailure mutates that singleton
@@ -848,7 +790,7 @@ async function restartTranscode(
     const isRemux = (overrides?.method ?? live.method) === "REMUX";
     // The stream origin must equal the client's reported offset exactly, or
     // sub/clock sync drifts. REMUX fast-seeks and can only start at the probed
-    // keyframe (up to KEYFRAME_PROBE_TIMEOUT_MS on a slow disk); TRANSCODE
+    // keyframe (the probe can take seconds on a slow disk); TRANSCODE
     // accurate-seeks to the raw target, anchored on its own probed keyframe
     // (see probeTranscodeSeek) so the input seek lands exactly and the
     // remainder decodes forward frame-exact. Run alongside the
@@ -958,12 +900,14 @@ async function restartTranscode(
           videoCodec: pickVideoEncoder(profile.supportedVideoCodecs, effectiveHwaccel),
           sourceVideoCodec: live.mediaFile.videoCodec,
           bitDepth: live.mediaFile.bitDepth,
+          sourceWidth: live.mediaFile.width,
+          sourceHeight: live.mediaFile.height,
           audioCodec: pickAudioEncoder(profile.supportedAudioCodecs),
           audioStreamIndex: live.audioStreamIndex,
           maxWidth: profile.maxWidth,
           maxHeight: profile.maxHeight,
           maxVideoBitrateKbps: profile.maxVideoBitrateKbps,
-          toneMap: live.toneMap,
+          hdr: live.mediaFile.hdr,
           subtitleBurnIn: live.subtitleBurnIn,
         });
   
@@ -1157,6 +1101,11 @@ export async function registerPlaybackRoutes(app: ZodFastifyInstance): Promise<v
       };
     }
 
+    // Created before any slot is claimed: a full disk must not leak one.
+    const audioIndex = candidate.relativeAudioIndex;
+    const outDir = audioOutDir(session.id, audioIndex);
+    await mkdir(outDir, { recursive: true });
+
     // Hardware acceleration resolution (process-cached after the first call) —
     // only real encodes need it, so resolve after the DIRECT_PLAY early-out.
     // REMUX never touches hwaccel/GPU at all, so only claim a GPU-budget slot
@@ -1168,15 +1117,11 @@ export async function registerPlaybackRoutes(app: ZodFastifyInstance): Promise<v
     // Bounded ffmpeg concurrency: wait for a slot instead of stacking
     // transcodes on the box. 503 tells the client to retry shortly.
     if (!(await acquireTranscodeSlot())) {
-      await db.playbackSession.updateMany({ where: { id: session.id }, data: { endedAt: new Date() } });
       void releaseGpuSlot(gpuSlot);
+      await rm(transcodeDir(session.id), { recursive: true, force: true }).catch(() => {});
+      await db.playbackSession.updateMany({ where: { id: session.id }, data: { endedAt: new Date() } });
       return reply.code(503).send({ error: "transcoder busy — too many concurrent transcodes, retry shortly" });
     }
-
-    const audioIndex = candidate.relativeAudioIndex;
-    const outDir = audioOutDir(session.id, audioIndex);
-    await mkdir(outDir, { recursive: true });
-    const toneMap = needsToneMap(candidate.input.isHdr, profile.supportsHdr);
 
     const segmentFrom = Math.floor(startMs / 1000 / HLS_SEGMENT_SECONDS);
     const outFile = path.join(outDir, "stream.mp4");
@@ -1214,12 +1159,14 @@ export async function registerPlaybackRoutes(app: ZodFastifyInstance): Promise<v
           videoCodec: pickVideoEncoder(profile.supportedVideoCodecs, hwaccel),
           sourceVideoCodec: candidate.input.videoCodec,
           bitDepth: candidate.input.bitDepth,
+          sourceWidth: candidate.input.width,
+          sourceHeight: candidate.input.height,
+          hdr: candidate.input.hdr,
           audioCodec: pickAudioEncoder(profile.supportedAudioCodecs),
           audioStreamIndex: audioIndex,
           maxWidth: profile.maxWidth,
           maxHeight: profile.maxHeight,
           maxVideoBitrateKbps: profile.maxVideoBitrateKbps,
-          toneMap,
           subtitleBurnIn: candidate.subtitleBurnIn,
         });
 
@@ -1270,13 +1217,15 @@ export async function registerPlaybackRoutes(app: ZodFastifyInstance): Promise<v
         bitrateKbps: candidate.bitrateKbps,
         videoCodec: candidate.input.videoCodec,
         bitDepth: candidate.input.bitDepth,
+        width: candidate.input.width,
+        height: candidate.input.height,
+        hdr: candidate.input.hdr,
       },
       method: decision.method,
       deviceProfile: profile,
       currentSegmentFrom: segmentFrom,
       playlistStartSegment: segmentFrom,
       currentTranscodeJobId: jobId,
-      toneMap,
       subtitleBurnIn: candidate.subtitleBurnIn,
       audioStreamIndex: audioIndex,
       audioCodec: remuxAudioCodec(candidate.input),
@@ -1816,7 +1765,12 @@ export async function registerPlaybackRoutes(app: ZodFastifyInstance): Promise<v
       // Decide on the raw merged profile (never the normalized one): a reset
       // must re-decide without the encode ceiling (4K direct/remux), and a
       // caps request only needs the decider to see the caps being asked for.
-      const decision = decidePlaybackMethod(candidate.input, mergedRaw);
+      // The candidate is built without a subtitle, so carry over one that's being
+      // burned in: a copy or direct play would silently drop it.
+      const decision = decidePlaybackMethod(
+        { ...candidate.input, subtitleRequiresBurnIn: live?.subtitleBurnIn !== undefined },
+        mergedRaw,
+      );
 
       // Easiest tier first: the decider only lands on DIRECT_PLAY when the
       // source actually direct-plays at these caps. A reset drops the forced
@@ -1848,6 +1802,13 @@ export async function registerPlaybackRoutes(app: ZodFastifyInstance): Promise<v
         // Already reserved above, right after reading `live`; released by
         // the outer try/finally.
         {
+          const newOutDir = qualityOutDir(
+            req.params.sessionId,
+            newProfile.maxWidth ?? 1920,
+            newProfile.maxHeight ?? 1080,
+          );
+          // Created before any slot is claimed: a full disk must not leak one.
+          await mkdir(newOutDir, { recursive: true });
           // REMUX never touches hwaccel/GPU at all, so only claim a
           // GPU-budget slot for a real TRANSCODE.
           const { hwaccel, gpuSlot } =
@@ -1859,12 +1820,6 @@ export async function registerPlaybackRoutes(app: ZodFastifyInstance): Promise<v
             return reply.code(503).send({ error: "transcoder busy — too many concurrent transcodes, retry shortly" });
           }
           const targetSegment = segmentFor(targetMs, candidate.durationMs);
-          const newOutDir = qualityOutDir(
-            req.params.sessionId,
-            newProfile.maxWidth ?? 1920,
-            newProfile.maxHeight ?? 1080,
-          );
-          await mkdir(newOutDir, { recursive: true });
 
           // REMUX fast-seeks and must start at the probed keyframe; TRANSCODE
           // accurate-seeks, so its origin is the raw target position —
@@ -1873,7 +1828,6 @@ export async function registerPlaybackRoutes(app: ZodFastifyInstance): Promise<v
             newMethod === "REMUX" ? ((await keyframeAtOrBeforeMs(candidate.path, targetMs)) ?? targetMs) : targetMs;
           const fastSeekMs = newMethod === "REMUX" ? undefined : await probeTranscodeSeek(candidate.path, targetMs);
           const segmentFrom = Math.floor(startMs / 1000 / HLS_SEGMENT_SECONDS);
-          const toneMap = needsToneMap(candidate.input.isHdr, newProfile.supportsHdr);
           // REMUX resume via a piped stub — the mkv Cue table can point at a
           // different keyframe than the bitstream probe, which would drift subs
           // against the reported startMs. Falls back to -ss when probing fails.
@@ -1904,24 +1858,25 @@ export async function registerPlaybackRoutes(app: ZodFastifyInstance): Promise<v
                   videoCodec: pickVideoEncoder(newProfile.supportedVideoCodecs, hwaccel),
                   sourceVideoCodec: candidate.input.videoCodec,
                   bitDepth: candidate.input.bitDepth,
+                  sourceWidth: candidate.input.width,
+                  sourceHeight: candidate.input.height,
+                  hdr: candidate.input.hdr,
                   audioCodec: pickAudioEncoder(newProfile.supportedAudioCodecs),
                   audioStreamIndex: candidate.relativeAudioIndex,
                   maxWidth: newProfile.maxWidth,
                   maxHeight: newProfile.maxHeight,
                   maxVideoBitrateKbps: newProfile.maxVideoBitrateKbps,
-                  toneMap,
                   subtitleBurnIn: candidate.subtitleBurnIn,
                 });
-
-          if (newMethod === "TRANSCODE") {
-            const playlist = buildM3u8(candidate.durationMs, HLS_SEGMENT_SECONDS, segmentFrom);
-            await writePlaylistAtomically(newOutDir, playlist);
-          }
 
           // The slot is released by the child's exit callback — any failure
           // before a child exists (mirrors /start) would otherwise leak it.
           let spawned: Awaited<ReturnType<typeof spawnTranscodeJob>>;
           try {
+            if (newMethod === "TRANSCODE") {
+              const playlist = buildM3u8(candidate.durationMs, HLS_SEGMENT_SECONDS, segmentFrom);
+              await writePlaylistAtomically(newOutDir, playlist);
+            }
             spawned = await spawnTranscodeJob(
               req.params.sessionId,
               session.mediaFileId,
@@ -1974,13 +1929,15 @@ export async function registerPlaybackRoutes(app: ZodFastifyInstance): Promise<v
               bitrateKbps: candidate.bitrateKbps,
               videoCodec: candidate.input.videoCodec,
               bitDepth: candidate.input.bitDepth,
+              width: candidate.input.width,
+              height: candidate.input.height,
+              hdr: candidate.input.hdr,
             },
             method: newMethod,
             deviceProfile: newProfile,
             currentSegmentFrom: segmentFrom,
             playlistStartSegment: segmentFrom,
             currentTranscodeJobId: jobId,
-            toneMap,
             subtitleBurnIn: candidate.subtitleBurnIn,
             audioStreamIndex: candidate.relativeAudioIndex,
             audioCodec: remuxAudioCodec(candidate.input),

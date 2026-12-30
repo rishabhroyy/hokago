@@ -1,4 +1,4 @@
-import { needsToneMap, type DeviceProfile, type PlaybackCandidateInput } from "./device-profile.js";
+import type { DeviceProfile, PlaybackCandidateInput } from "./device-profile.js";
 
 /** Mirrors the Prisma PlaybackMethod enum without a dependency on @hokago/db (pure function, no I/O) — minus LOCAL, which is a client claim, never a decision. */
 export type PlaybackMethod = "DIRECT_PLAY" | "DIRECT_STREAM" | "REMUX" | "TRANSCODE";
@@ -58,7 +58,10 @@ export function decidePlaybackMethod(input: PlaybackCandidateInput, profile: Dev
     profile.maxVideoBitrateKbps === undefined ||
     input.bitrateKbps === null ||
     input.bitrateKbps <= profile.maxVideoBitrateKbps;
-  const hdrOk = !needsToneMap(input.isHdr, profile.supportsHdr);
+  // supportsHdr is only ever claimed for HEVC, so HDR in any other codec is
+  // tone-mapped too.
+  const hdrOk =
+    input.hdr === null || (profile.supportsHdr === true && input.hdr.passthrough && input.videoCodec === "hevc");
   // PGS/VOBSUB forcing burn-in always wins; a profile that itself
   // wants everything burned (e.g. airplay) forces it independent of the track.
   const burnRequired = input.subtitleRequiresBurnIn || profile.subtitleMode === "burn";
@@ -79,7 +82,7 @@ export function decidePlaybackMethod(input: PlaybackCandidateInput, profile: Dev
   }
   if (!widthOk || !heightOk) reasons.push(`resolution ${input.width}x${input.height} exceeds profile max`);
   if (!bitrateOk) reasons.push(`bitrate ${input.bitrateKbps}kbps exceeds profile max`);
-  if (!hdrOk) reasons.push("HDR source not supported by profile — needs tone map");
+  if (!hdrOk) reasons.push("HDR source can't be shown as is — needs tone map");
   if (burnRequired) reasons.push("subtitle burn-in required — forces re-encode");
   if (!containerOk) reasons.push(`container ${input.container} unsupported by profile`);
 

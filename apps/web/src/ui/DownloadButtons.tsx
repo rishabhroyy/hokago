@@ -193,7 +193,7 @@ export function TitleDownloadButton({ item, profileId }: { item: MediaItemDetail
   const pct = state.status === "saving" || state.status === "paused" ? state.pct : null;
   return (
     <>
-      <button className="btn btn-ghost" onClick={(e) => void onClick(e)} title={error ?? undefined}>
+      <button className="btn btn-ghost relative overflow-hidden" onClick={(e) => void onClick(e)} title={error ?? undefined}>
         {/* progress fills the pill itself */}
         {pct !== null && (
           <span aria-hidden className="pointer-events-none absolute inset-y-0 left-0 bg-wii/25 transition-[width] duration-500 ease-smooth" style={{ width: `${pct}%` }} />
@@ -335,7 +335,7 @@ export function SeriesDownloadButton({ item, profileId }: { item: MediaItemDetai
   const pct = total > 0 && done < total && (done > 0 || inFlight > 0) ? (done / total) * 100 : null;
   return (
     <>
-      <button className="btn btn-ghost" onClick={onClick} title={error ?? undefined}>
+      <button className="btn btn-ghost relative overflow-hidden" onClick={onClick} title={error ?? undefined}>
         {pct !== null && (
           <span aria-hidden className="pointer-events-none absolute inset-y-0 left-0 bg-wii/25 transition-[width] duration-500 ease-smooth" style={{ width: `${pct}%` }} />
         )}

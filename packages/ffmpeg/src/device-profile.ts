@@ -1,3 +1,4 @@
+import type { SourceHdr } from "./hdr.js";
 import { hwEncoderFor, type HwaccelState } from "./hwaccel.js";
 
 // /. Fixed segment length so the upfront .m3u8 can enumerate every
@@ -22,6 +23,7 @@ export interface DeviceProfile {
   maxVideoBitrateKbps?: number;
   maxWidth?: number;
   maxHeight?: number;
+  /** The client decodes HEVC Main10 in both PQ and HLG, on an HDR display. Says nothing about HDR in other codecs. */
   supportsHdr?: boolean;
   /** none: no subtitle rendering. external: client renders soft subs (JASSUB). burn: server must burn in regardless of track type. */
   subtitleMode: "none" | "external" | "burn";
@@ -107,17 +109,6 @@ export function pickAudioEncoder(supportedAudioCodecs: string[]): string {
   return "aac";
 }
 
-/**
- * Gate for the tone-map chain. Mirrors packages/scanner/src/probe.ts's
- * needsToneMap(hdrMeta) — that one gates on raw ffprobe HDR transfer
- * characteristics at scan time; this one operates on the already-flattened
- * `isHdr` boolean a PlaybackCandidateInput carries plus the profile's own
- * support flag, since decision.ts and buildFfmpegArgs never see raw HdrMeta.
- */
-export function needsToneMap(isHdr: boolean, profileSupportsHdr?: boolean): boolean {
-  return isHdr && profileSupportsHdr !== true;
-}
-
 /** What the decision engine needs to know about the actual media being played. */
 export interface PlaybackCandidateInput {
   /** ffprobe format name, e.g. "matroska,webm" or "mov,mp4,m4a,3gp,3g2,mj2". */
@@ -135,7 +126,8 @@ export interface PlaybackCandidateInput {
   height: number | null;
   /** Overall bitrate in kbps. */
   bitrateKbps: number | null;
-  isHdr: boolean;
+  /** Null for SDR. */
+  hdr: SourceHdr | null;
  /** Whether the active subtitle track needs burn-in — PGS/VOBSUB always do . */
   subtitleRequiresBurnIn: boolean;
   /**

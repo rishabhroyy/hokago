@@ -26,12 +26,14 @@ import {
   type AnicliDownloadJobData,
   type AcquireImportJobData,
   type Job,
+  acquireGpuSlot,
+  releaseGpuSlot,
 } from "@hokago/queue";
 import { adoptCanonicalSeries, processAcquireImport, resolveSeriesDirOnDisk } from "./acquire-import.js";
 import { ingestLibrary, storeArtwork } from "@hokago/scanner/ingest";
 import { pruneMissingMedia } from "@hokago/scanner/prune";
 import { resolveMetadataStep, buildProviderChain } from "@hokago/scanner/metadata";
-import { probeFile } from "@hokago/scanner/probe";
+import { probeFile, videoSourceOf } from "@hokago/scanner/probe";
 import { generateTrickplaySheets, isNothingWrittenError } from "@hokago/scanner/trickplay";
 import { killTrackedChildren, trackedPidCount, trackPid, untrackPid } from "@hokago/scanner/child-registry";
 import { configDir, probeConfigDir, findSidecarArt, upsertArtworkDescriptor } from "@hokago/scanner/artwork";
@@ -40,6 +42,7 @@ import { setArtworkHwaccel } from "@hokago/scanner/generate-art";
 import { buildDownloadArgs } from "@hokago/ffmpeg/download";
 import { pickVideoEncoder } from "@hokago/ffmpeg/device-profile";
 import { spawnFfmpeg } from "@hokago/ffmpeg/spawn";
+import { sourceHdr } from "@hokago/ffmpeg/hdr";
 import { getHwaccel, hwActive, reportHwFailure, type HwaccelState } from "@hokago/ffmpeg/hwaccel";
 import { AniListProvider, JikanProvider, TvMazeProvider, WikipediaProvider, WikidataBridge, findExistingSeries, resolveQueryCanonical, resolveQueryExternalIds } from "@hokago/providers";
 import type { MetadataProvider } from "@hokago/metadata";
@@ -58,17 +61,21 @@ if (!cfg.ok) {
   console.log(`config dir: ${cfg.dir}`);
 }
 
-// Hardware acceleration, resolved once at boot (one `ffmpeg -encoders` exec +
-// device probe — the same cached state the API resolves). Mutated to "none"
-// by reportHwFailure on the first runtime failure, which also retires the
-// scanner's decode args (setArtworkHwaccel holds the same reference).
-const hwaccel: HwaccelState = await getHwaccel();
-const hwInUse = () => hwActive(hwaccel);
-setArtworkHwaccel(hwaccel);
-/** Worker jobs' fail-soft: report a hw runtime failure (disables hw process-wide). */
-function reportJobHwFailure(where: string, err: unknown): void {
+// Detect hardware acceleration at boot, so problems show up in the log right
+// away. Jobs call getHwaccel() themselves: after a failure it returns to the
+// GPU once the cooldown is over.
+await getHwaccel();
+setArtworkHwaccel(getHwaccel);
+
+/** Worker jobs' fail-soft: report a hw runtime failure (disables hw process-wide for a cooldown). */
+async function reportJobHwFailure(where: string, err: unknown): Promise<void> {
+  const hwaccel = await getHwaccel();
   if (hwaccel.method !== "none") reportHwFailure(hwaccel.method, `${where}: ${String(err).slice(0, 200)}`);
 }
+
+// Nobody is watching a download being prepared, so it waits a while for the GPU
+// before settling for a slow CPU encode.
+const DOWNLOAD_GPU_WAIT_MS = 10 * 60 * 1000;
 
 const scanQueue = new Queue<ScanJobData>(QUEUE_NAMES.SCAN, {
   connection,
@@ -348,12 +355,12 @@ async function processArtwork(job: Job<ArtworkJobData>): Promise<void> {
     // (re-derive, don't accumulate) — attachedPics never crossed the
     // wire in ArtworkJobData, so this is also the only correct way to get them.
     const probe = await probeFile(filePath);
-    await storeArtwork(db, mediaItemId, dir, filePath, probe?.attachedPics ?? [], durationMs ?? probe?.durationMs ?? null);
+    await storeArtwork(db, mediaItemId, dir, filePath, probe?.attachedPics ?? [], durationMs ?? probe?.durationMs ?? null, probe && videoSourceOf(probe));
     await db.jobFailure.deleteMany({ where: { mediaItemId, jobType: QUEUE_NAMES.ARTWORK } });
   } catch (err) {
-    // Fail-soft: a hw-decode failure retires hw (the setter holds the same
-    // mutated state) and the BullMQ retry re-runs the job on CPU.
-    reportJobHwFailure("artwork", err);
+    // Fail-soft: a hw-decode failure turns hw off for a while
+    // (reportHwFailure) and the BullMQ retry re-runs the job on CPU.
+    await reportJobHwFailure("artwork", err);
     // Transient (spawn timeout, EMFILE, disk/pipe blip, a signal/OOM-killed
     // decode): never count toward poison — the periodic metadata sweep and
     // boot reconciler re-drive missing work. Let BullMQ retry without
@@ -393,7 +400,7 @@ async function processTrickplay(job: Job<TrickplayJobData>): Promise<void> {
       return;
     }
 
-    const result = await generateTrickplaySheets(filePath, duration, mediaFileId);
+    const result = await generateTrickplaySheets(filePath, duration, mediaFileId, probe && videoSourceOf(probe));
     await db.trickplay.upsert({
       where: { mediaFileId },
       create: {
@@ -419,9 +426,9 @@ async function processTrickplay(job: Job<TrickplayJobData>): Promise<void> {
     });
     await db.jobFailure.deleteMany({ where: { mediaItemId, jobType: QUEUE_NAMES.TRICKPLAY } });
   } catch (err) {
-    // Fail-soft: a hw-decode failure retires hw (the state generateTrickplaySheets
-    // holds is the same mutated object) and the BullMQ retry re-runs on CPU.
-    reportJobHwFailure("trickplay", err);
+    // Fail-soft: a hw-decode failure turns hw off for a while
+    // (reportHwFailure) and the BullMQ retry re-runs on CPU.
+    await reportJobHwFailure("trickplay", err);
     // Transient (spawn timeout, EMFILE, disk/pipe blip, a signal/OOM-killed
     // decode): never count toward poison — the boot reconciler re-derives
     // missing sheets, and a degraded moment must not park a library. Let
@@ -555,7 +562,7 @@ async function processDownload(job: Job<DownloadJobData>): Promise<void> {
       const videoStream = await db.mediaStream.findFirst({
         where: { mediaFileId: mediaFile.id, type: "VIDEO" },
         orderBy: { streamIndex: "asc" },
-        select: { codec: true, bitDepth: true },
+        select: { codec: true, bitDepth: true, width: true, height: true, hdrMeta: true },
       });
       // ffmpeg's `0:a:N` counts audio streams only — convert the absolute index.
       const audioRelIndex =
@@ -577,20 +584,25 @@ async function processDownload(job: Job<DownloadJobData>): Promise<void> {
           audioRelIndex,
           sourceVideoCodec: videoStream?.codec ?? null,
           bitDepth: videoStream?.bitDepth ?? null,
+          sourceWidth: videoStream?.width ?? null,
+          sourceHeight: videoStream?.height ?? null,
+          hdr: sourceHdr(videoStream?.hdrMeta),
         });
+      const gpuSlot = hwActive(await getHwaccel()) ? await acquireGpuSlot(DOWNLOAD_GPU_WAIT_MS, "background") : null;
       try {
-        // Offline encodes are quality-first: same encoder selection as live
-        // transcoding, so a hw failure here falls back the same way (one
-        // CPU re-encode inside the job, then the queue's own retries).
-        const useHw = hwaccel.method !== "none";
-        await runFfmpegToCompletion(encode(useHw ? hwaccel : undefined), onTime);
-      } catch (err) {
-        if (hwaccel.method !== "none") {
-          reportHwFailure(hwaccel.method, `download ${downloadId}: ${String(err).slice(0, 200)}`);
+        // Another job may have reported a GPU failure while this one waited.
+        const hwaccel = await getHwaccel();
+        const useHw = gpuSlot !== null && hwActive(hwaccel);
+        try {
+          await runFfmpegToCompletion(encode(useHw ? hwaccel : undefined), onTime);
+        } catch (err) {
+          if (!useHw) throw err;
+          await reportJobHwFailure(`download ${downloadId}`, err);
+          await releaseGpuSlot(gpuSlot);
           await runFfmpegToCompletion(encode(undefined), onTime);
-        } else {
-          throw err;
         }
+      } finally {
+        await releaseGpuSlot(gpuSlot);
       }
       mediaFilename = "media.mp4";
     }

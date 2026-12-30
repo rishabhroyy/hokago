@@ -6,7 +6,9 @@
   "exports": {
     "./device-profile": "./dist/device-profile.js",
     "./decision": "./dist/decision.js",
+    "./hdr": "./dist/hdr.js",
     "./hls": "./dist/hls.js",
+    "./keyframe": "./dist/keyframe.js",
     "./remux": "./dist/remux.js",
     "./download": "./dist/download.js",
     "./hwaccel": "./dist/hwaccel.js",

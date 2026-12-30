@@ -3,6 +3,7 @@ import { readdir } from "node:fs/promises";
 import path from "node:path";
 
 import { Prisma, PrismaClient, type ContentProfile } from "@hokago/db";
+import type { VideoSource } from "@hokago/ffmpeg/hwaccel";
 
 import { resolveArtwork, upsertArtworkDescriptor, type ArtworkDescriptor } from "./artwork.js";
 import { clusterByRuntime } from "./cluster.js";
@@ -14,7 +15,7 @@ import { mapLimit } from "./limit.js";
 import { findNfoForFile } from "./nfo.js";
 import { parseFilename } from "./parse-filename.js";
 import { cleanFolderTitle } from "./parsers/scene.js";
-import { probeFile, type ProbeResult } from "./probe.js";
+import { probeFile, videoSourceOf, type ProbeResult } from "./probe.js";
 import { syncMediaStreams, syncSubtitleTracks } from "./streams.js";
 import { type DiscoveredFile, groupByDirectory, walkVideoFiles } from "./walk.js";
 
@@ -727,7 +728,7 @@ async function ingestLeafItem(
     };
   }
 
-  const artworkStored = await storeArtwork(db, mediaItemId, dir, file.path, probe?.attachedPics ?? [], probe?.durationMs ?? null);
+  const artworkStored = await storeArtwork(db, mediaItemId, dir, file.path, probe?.attachedPics ?? [], probe?.durationMs ?? null, probe && videoSourceOf(probe));
   return { mediaItemId, artworkStored, needsArtwork: null, trickplayNeeded: null, title, year: parsed.year };
 }
 
@@ -739,8 +740,9 @@ export async function storeArtwork(
   filePath: string,
   attachedPics: Parameters<typeof resolveArtwork>[2],
   durationMs: number | null,
+  source: VideoSource | null,
 ): Promise<number> {
-  const artworkList = await resolveArtwork(dir, filePath, attachedPics, durationMs);
+  const artworkList = await resolveArtwork(dir, filePath, attachedPics, durationMs, source);
   let artworkStored = 0;
   for (const art of artworkList) {
     await upsertArtworkDescriptor(db, mediaItemId, art);
@@ -839,6 +841,26 @@ export async function ingestLibrary(
       _count: { select: { streams: true, subtitleTracks: true } },
     },
   });
+  // Video probed before dvCompatId was recorded might be Dolby Vision without a
+  // fallback layer. Stored HDR metadata shows it by lacking the key. Untagged
+  // files were stored as SDR, so 4K 10-bit HEVC without metadata is probed on
+  // every heavy scan: genuine SDR in that shape is rare enough to afford it.
+  const maybeStaleHdr = await db.mediaStream.findMany({
+    where: {
+      type: "VIDEO",
+      mediaFile: { mediaItem: { libraryId } },
+      OR: [
+        { hdrMeta: { not: Prisma.AnyNull } },
+        { hdrMeta: { equals: Prisma.AnyNull }, codec: "hevc", bitDepth: { gte: 10 }, width: { gt: 1920 } },
+      ],
+    },
+    select: { mediaFileId: true, hdrMeta: true },
+  });
+  const staleHdrFileIds = new Set(
+    maybeStaleHdr
+      .filter((s) => s.hdrMeta === null || !("dvCompatId" in (s.hdrMeta as object)))
+      .map((s) => s.mediaFileId),
+  );
   const storedByPath = new Map(storedRows.map((r) => [r.path, r]));
   // inode 0 means the filesystem doesn't report real inodes (SMB/some network
   // mounts) — every file shares it, so matching on it would attach this file
@@ -870,6 +892,7 @@ export async function ingestLibrary(
     if (row.probeFailed) return true;
     if (row._count.streams === 0) return true;
     if (MP4_MOV_CONTAINER === row.container && row._count.subtitleTracks === 0) return true;
+    if (staleHdrFileIds.has(row.id)) return true;
     return false;
   });
   const probeResults = await mapLimit(needsProbe, PROBE_CONCURRENCY, (f) => probeFile(f.path));
